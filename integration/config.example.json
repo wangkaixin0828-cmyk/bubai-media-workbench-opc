@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "displayName": "我的一人公司工作台",
+  "vaultDir": "./data/vault",
+  "projectDir": "01-Projects/我的一人公司",
+  "mediaDir": "./data/media",
+  "port": 18646,
+  "dsh": {
+    "enabled": false
+  }
+}

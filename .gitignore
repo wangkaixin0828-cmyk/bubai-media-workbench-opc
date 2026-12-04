@@ -1,0 +1,10 @@
+.state/
+workbench.json
+runtime/
+__pycache__/
+*.pyc
+*.key
+*.log
+*.bak
+*.zip
+student-data/

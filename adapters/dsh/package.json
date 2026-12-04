@@ -1,0 +1,16 @@
+{
+  "name": "dsh-student-handoff",
+  "version": "0.1.0",
+  "description": "一人公司学员工作台的本机岗位交接插件",
+  "type": "module",
+  "exports": {
+    ".": "./index.mjs",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "license": "MIT"
+}
