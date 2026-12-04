@@ -2,7 +2,7 @@
 
 在自己的 Windows 电脑上管理每日随写、选题、文案、拍摄剪辑、复盘和岗位任务。桌面用浏览器打开。手机与电脑接入同一可互访局域网后，可以扫码配对、上传原片、读取资料。电脑可连接网线，手机可使用 Wi-Fi。
 
-[下载 Windows 学员离线包](../../releases) · [学员教程和可复制的 DS Bot 指令](docs/学员教程-用DS-Bot搭建和更新.md)
+[下载 Windows 学员离线包](https://github.com/wangkaixin0828-cmyk/bubai-media-workbench-opc/releases) · [学员教程和可复制的 DS Bot 指令](docs/学员教程-用DS-Bot搭建和更新.md)
 
 ## 第一次打开
 
