@@ -2,9 +2,11 @@
 
 适用于「不白自媒体工作台（OPC）」Windows x64 学员版。先跟着前两节点一遍，再把对应指令复制到大飞鱼或项目经理的私聊。你添加的栏目和修改的页面都在自己电脑的这份工作台上。
 
+[下载 Windows 学员离线包](https://github.com/wangkaixin0828-cmyk/bubai-media-workbench-opc/releases/download/v0.1.0-beta.1/student-workbench-windows-x64.zip) · [查看接入 Skill](../skills/workbench-connect/SKILL.md) · [单独下载 Skill](https://github.com/wangkaixin0828-cmyk/bubai-media-workbench-opc/releases/download/v0.1.0-beta.1/workbench-connect.zip)
+
 ## 1. 第一次打开工作台
 
-1. 从发布页或班群拿到 `student-workbench-windows-x64.zip`。右键点「全部解压」，选一个自己有权限写入的文件夹。
+1. 从发布页的 **Assets** 下载 `student-workbench-windows-x64.zip`，或直接从班群拿同一个 ZIP。右键点「全部解压」，选一个自己有权限写入的文件夹。
 2. 打开解压出来的 `student-workbench` 文件夹，双击 `Start.cmd`。浏览器会打开工作台。若没有自动弹出，复制启动窗口显示的本机地址到浏览器。使用时保持启动窗口开启。
 3. 右上角「工作台设置」可改名称、介绍和 Logo。「拍摄与剪辑」里，原素材库和成片库各有「更换目录」，分别选择自己的本机文件夹并保存。
 4. 手机和电脑连同一个能互访的家庭局域网。电脑上点「手机连接 → 开启或刷新手机访问」，用手机相机扫电脑显示的二维码。电脑端和手机端通过这台电脑交换资料，局域网使用无需外网。DS Bot 对话按你的模型服务联网要求运行。
@@ -21,6 +23,8 @@
 ## 3. 复制指令给 DS Bot
 
 先把方括号里的内容换成你自己的。一次发一条，做完后看它给出的验证结果。
+
+离线包已经带了接入 Skill。解压后找到 `skills/workbench-connect/`，让 DS Bot 读取里面的 `SKILL.md` 和随附脚本。想让 AI 先了解项目，可以发 GitHub 链接。让它实际配置或改造时，要在本机给它打开工作台文件夹的权限。
 
 ### 接入一人公司 2.0 和 Obsidian
 
