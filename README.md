@@ -2,9 +2,13 @@
 
 这是给一个人做自媒体的朋友用的本地工作台。我用 Dcom 搭建了自己的一人公司，再把一人公司的工作流程、Obsidian 知识库和自媒体创作接到一起。平时积累的素材和想法可以变成选题和口播稿，拍摄、剪辑和复盘也有各自的入口。
 
+这是我在 GitHub 上发布的第一个项目，也是我从 0 到 1，一边摸索一边用「一人公司」搭建出来的自媒体工作台。现在还有很多不足，我会慢慢完善。
+
 > 我做这个的初心，就是为了帮助普通人更好地借助 AI 搭建一人公司（OPC）赋能自媒体，提高写文案、剪视频等效率，让你一个人也可以是一支队伍。
 
-[下载 Windows 学员离线包](https://github.com/wangkaixin0828-cmyk/bubai-media-workbench-opc/releases/download/v0.1.0-beta.1/student-workbench-windows-x64.zip) · [学员教程和可复制的 DS Bot 指令](docs/学员教程-用DS-Bot搭建和更新.md) · [查看接入 Skill](skills/workbench-connect/SKILL.md) · [单独下载 Skill](https://github.com/wangkaixin0828-cmyk/bubai-media-workbench-opc/releases/download/v0.1.0-beta.1/workbench-connect.zip)
+我希望它能帮到更多像我一样、想从 0 到 1 用 AI 做自媒体的普通人。如果你用着有哪里不顺，或者想加什么功能，欢迎告诉我，我们一起把这个工作台做得更好。[在 GitHub 提建议](https://github.com/wangkaixin0828-cmyk/bubai-media-workbench-opc/issues)
+
+[下载 Windows 学员离线包](https://github.com/wangkaixin0828-cmyk/bubai-media-workbench-opc/releases/download/v0.1.0-beta.1/student-workbench-windows-x64.zip) · [学员教程和可复制的大肥鱼指令](docs/学员教程-用DS-Bot搭建和更新.md) · [查看接入 Skill](skills/workbench-connect/SKILL.md) · [单独下载 Skill](https://github.com/wangkaixin0828-cmyk/bubai-media-workbench-opc/releases/download/v0.1.0-beta.1/workbench-connect.zip)
 
 ## 工作台能帮你做什么
 
@@ -44,7 +48,7 @@
 
 ## 接上 2.0 的知识库和岗位
 
-学员教程包括首次安装和手机扫码、给大飞鱼或项目经理授权本机文件夹、从工作台派单。还准备了三段可直接复制到 DS Bot 私聊的指令，分别用来接入 2.0 和 Obsidian、新增项目专栏或改页面、升级并合并自己改过的功能。把指令里的路径换成自己的即可。[打开学员教程](docs/学员教程-用DS-Bot搭建和更新.md)
+学员教程包括首次安装和手机扫码、给大肥鱼或项目经理授权本机文件夹、从工作台派单。接入 2.0 和 Obsidian、新增项目专栏或改页面、升级时合并自定义功能，各有一段指令。把路径换成自己的，再把对应指令复制到大肥鱼的私聊。[打开学员教程](docs/学员教程-用DS-Bot搭建和更新.md)
 
 按 [2.0 接入说明](docs/2.0接入.md) 填写本机目录。示例配置在 `integration/config.example.json`。连接助手在 `skills/workbench-connect/`。可以将整个 Skill 目录交给支持本地文件操作的 AI，再使用 [学员接入提问模板](docs/把这段发给AI.md)。最短的说法如下。
 
