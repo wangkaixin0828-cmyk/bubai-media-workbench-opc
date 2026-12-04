@@ -5,7 +5,6 @@ const sections = {
   results: ["拍摄与剪辑", "▷"], reviews: ["数据复盘", "◴"], tasks: ["协作任务", "☷"], bots: ["数字员工", "♧"],
 };
 const libraryKeys = ["inbox", "topics", "scripts", "results", "reviews"];
-const roles = ["项目经理", "内容编导", "剪辑专员", "复盘顾问", "社群运营", "产品经理", "直播运营"];
 const workspace = document.querySelector("#workspace");
 const dialog = document.querySelector("#dialog");
 const phoneMode = !["127.0.0.1", "localhost"].includes(location.hostname);
@@ -34,9 +33,6 @@ function desktopButton(label, action, style) {
 function link(label, href, style = "") {
   if (phoneMode && href?.startsWith("obsidian:")) return null;
   return element("a", {href, class: style}, label);
-}
-function popout(section) {
-  return element("a", {class: "button ghost", href: "/#" + section, target: "_blank", rel: "noopener"}, "另开窗口");
 }
 function badge(label, kind = "") {
   return element("span", {class: "badge " + kind}, label);
@@ -187,6 +183,7 @@ function taskStatus(task) {
   if (task.editing) {
     if (task.deliveryPath) return badge("成品已交付", "good");
     if (task.status === "待交接") {
+      if (task.editing.manualOnly) return badge("待手动交接");
       if (task.editDispatchError) return badge("待连接剪辑专员", "warn");
       if (Date.parse(task.editing.runAt) > Date.now()) return badge("已预约凌晨 1 点");
       return badge("等待发送");
@@ -197,15 +194,18 @@ function taskStatus(task) {
 }
 function taskRow(task) {
   return element("div", {class:"task-line"},
-    listRow(task.title, task.editing ? taskClock(task.editing.runAt) + " · " + task.editing.template : task.role + " · " + task.id,
+    listRow(task.title, task.editing ? (task.editing.manualOnly ? "待手动交接" : taskClock(task.editing.runAt)) + " · " + task.editing.template : (task.roleName || task.role) + " · " + task.id,
       task.editing || task.status !== "待交接" ? taskStatus(task) : null, () => openTask(task)),
     task.status === "待交接" && task.dispatchAttempt ? button("核对发送状态", () => openTask(task), "handoff-button") :
     canRetryEdit(task) ? button("重试交接", event => startHandoff(task, event.currentTarget), "handoff-button") :
       !task.editing && task.status === "待交接" ? (phoneMode || !state.bots.enabled ? taskStatus(task) :
         button("待交接", event => startHandoff(task, event.currentTarget), "handoff-button")) : null);
 }
+function canDispatchRole(role) {
+  return Boolean(state.bots.enabled && state.bots.roles.some(employee => employee.id === role && employee.connected));
+}
 function canRetryEdit(task) {
-  return state.bots.enabled && task.editing && task.status === "待交接" && !task.dispatchAttempt && Date.parse(task.editing.runAt) <= Date.now();
+  return canDispatchRole(task.role) && task.editing && task.status === "待交接" && !task.dispatchAttempt && Date.parse(task.editing.runAt) <= Date.now();
 }
 function planForm(label,date,row=null) {
   const remove=Boolean(row);
@@ -247,13 +247,76 @@ function workLog(rows, fallback, editable=false) {
       editable && row.manualId ? button("删除",()=>planForm("",row.date,row),"text-danger plan-delete") : null);
   }));
 }
+function drawBrand(brand) {
+  const slogan = document.querySelector("#workspace-slogan");
+  slogan.textContent = brand.slogan;
+  slogan.title = brand.slogan;
+  const editor = document.querySelector("#brand-edit");
+  const viewer = document.querySelector("#brand-readonly");
+  editor.hidden = phoneMode;
+  viewer.hidden = !phoneMode;
+  const mark = phoneMode ? viewer : document.querySelector("#brand-edit-mark");
+  if (mark.dataset.revision === brand.revision) return;
+  mark.dataset.revision = brand.revision;
+  mark.replaceChildren(brand.logoUrl
+    ? element("img", {src:brand.logoUrl, alt:"工作台 Logo", width:44, height:44})
+    : element("span", {"aria-hidden":"true"}, Array.from(brand.displayName)[0] || "一"));
+}
+async function encodeLogo(file) {
+  if (file.size > 12 * 1024 * 1024) throw new Error("请选择 12 MB 以内的图片。");
+  let pixels;
+  try { pixels = await createImageBitmap(file); }
+  catch { throw new Error("请使用可打开的 PNG、JPEG 或 WebP 图片。"); }
+  try {
+    const size = Math.min(1, 256 / Math.max(pixels.width, pixels.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(pixels.width * size));
+    canvas.height = Math.max(1, Math.round(pixels.height * size));
+    canvas.getContext("2d").drawImage(pixels, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/png").split(",")[1];
+  } finally { pixels.close(); }
+}
+function editBrand() {
+  if (phoneMode || !state?.brand) return;
+  const brand = state.brand;
+  const name = element("input", {required:"", maxlength:60, value:brand.displayName});
+  const slogan = element("input", {maxlength:120, value:brand.slogan});
+  const logo = element("input", {type:"file", accept:"image/png,image/jpeg,image/webp"});
+  const reset = element("input", {type:"checkbox"});
+  reset.onchange = () => { logo.disabled = reset.checked; };
+  const feedback = element("output", {role:"status"});
+  const submit = element("button", {type:"submit", class:"primary"}, "保存品牌设置");
+  const form = element("form", {}, heading("工作台品牌"),
+    field("工作台名称", name), field("介绍或标语", slogan), field("选择本地 Logo（PNG、JPEG、WebP）", logo),
+    brand.logoUrl ? element("label", {class:"brand-reset"}, reset, "恢复默认标识") : null,
+    feedback, dialogActions(submit));
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    try {
+      const change = {displayName:name.value, slogan:slogan.value, revision:brand.revision};
+      if (reset.checked) change.logo = null;
+      else if (logo.files[0]) change.logo = await encodeLogo(logo.files[0]);
+      const updated = await api("/api/brand", change);
+      state.brand = updated;
+      state.displayName = updated.displayName;
+      closeDialog();
+      render();
+      toast("品牌设置已保存");
+    } catch (error) { feedback.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  openDialog(form);
+}
+document.querySelector("#brand-edit").addEventListener("click", editBrand);
 function home() {
   const d = state.workday;
   const dateLabel = new Intl.DateTimeFormat("zh-CN",{month:"long",day:"numeric",weekday:"long",timeZone:"Asia/Shanghai"})
     .format(new Date(d.date+"T12:00:00+08:00"));
-  return [element("div",{class:"day-grid"},
+  return [element("header",{class:"home-today"},element("h1",{},"今天做什么"),
+    element("time",{datetime:d.date},dateLabel)), element("div",{class:"day-grid"},
     panel("今日计划",workLog(d.plan || [],"今天还没有排定任务。",true),
-      element("div",{class:"actions day-header"},element("time",{datetime:d.date},dateLabel),
+      element("div",{class:"actions day-header"},
         button("添加",()=>planForm("今日计划",d.date),"secondary"))),
     panel("完成进度",workLog(d.today,"今天的成果交付后会列在这里。"),
       element("small",{class:"hint"},"已完成 "+d.today.length+" 项")))];
@@ -261,7 +324,7 @@ function home() {
 const manuscriptRoot = () => state.projectDir + "/稿件/";
 const posterTypes = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 const videoTypes = new Set([".mp4", ".mov"]);
-const mediaURL = note => "/api/media?path=" + encodeURIComponent(note.path);
+const mediaURL = note => "/api/media?" + new URLSearchParams({path:note.path, mediaRevision:state.mediaRevision});
 
 function beijingDate(daysBack = 0) {
   return new Date(Date.now() + (8 - 24 * daysBack) * 3600000).toISOString().slice(0, 10);
@@ -351,46 +414,53 @@ function writingProposalPanel() {
 function reviewView() {
   const groups = state.reviewArchive || [];
   const q = new URLSearchParams(location.search);
-  const today = groups.find(group => group.date === q.get("date")) || groups[0];
-  const pane = element("section", {class:"panel review-pane", "aria-label":"当前复盘"});
-  const choices = group => Object.keys(reviewLabels).map(kind => [kind,reviewMaterial(group,kind)])
-    .filter(([,report]) => report.cover || report.notes.length);
+  const pane = element("section", {class:"panel review-pane", "aria-label":"复盘详情", hidden:""});
+  const lists = element("div", {class:"review-index"});
   const select = (group,kind,report,clicked=false) => {
     const {cover, notes, label} = report;
     if (clicked) {
       history.replaceState(history.state,"",reviewURL(group.date,kind));
-      pane.parentElement.querySelectorAll(".review-choice").forEach(control=>{
+      lists.querySelectorAll("[data-review]").forEach(control=>{
         control.setAttribute("aria-pressed", String(control.dataset.review===group.date+"/"+kind));
       });
     }
+    pane.hidden = false;
     pane.replaceChildren(element("header",{class:"panel-header"}, element("div",{},
-      element("h2",{},label),element("small",{},group.date)),
-      element("a",{class:"button ghost",href:reviewURL(group.date,kind),target:"_blank",rel:"noopener"},"另开窗口")),
+      element("h2",{},label),element("small",{},group.date))),
       element("div",{class:"panel-body"},
-        cover ? element("a",{class:"poster-link",href:mediaURL(cover),target:"_blank",rel:"noopener"},
+        cover ? element("a",{class:"poster-link",href:mediaURL(cover)},
           element("img",{class:"review-poster",src:mediaURL(cover),alt:cover.name})) : null,
         notes.length ? element("div",{class:"review-files"}, ...notes.map((note,i) => {
           const title = note.name.replace(/^20\d{2}-\d{2}-\d{2}_(?:BB-T\d+_)?/, "").replace(/^\d\d_/, "");
           const style = i===0 && !cover ? "primary" : "ghost";
-          return note.type === ".html" ? element("a",{class:"button "+style,href:"/api/note?view=report&path="+encodeURIComponent(note.path),
-            target:"_blank",rel:"noopener"},title) : button(title, () => openNoteDialog(note.path), style);
+          return note.type === ".html" ? element("a",{class:"button "+style,href:"/api/note?view=report&path="+encodeURIComponent(note.path)},
+            title) : button(title, () => openNoteDialog(note.path), style);
         })) : null));
     pane.scrollTop = 0;
     if (clicked && matchMedia("(max-width:640px)").matches) pane.scrollIntoView({block:"start"});
   };
-  const initial = today ? choices(today) : [];
-  const selected = initial.find(([kind]) => kind === q.get("type")) || initial[0];
-  const list = element("div",{class:"review-dates"},
-    ...groups.map(group => element("details",{class:"date-group",open:group === today ? "" : undefined},
-      element("summary",{},group.date),
-      ...choices(group).map(([kind,report]) => element("div",{class:"review-date-row"},
-        element("button",{type:"button",class:"review-choice","data-review":group.date+"/"+kind,
-          "aria-pressed":String(group === today && kind === selected?.[0]),
-          onclick:() => select(group,kind,report,true)},report.label))))));
-  if (selected) select(today,...selected);
-  else pane.append(empty("还没有复盘归档。"));
-  return [heading("数据复盘",popout("reviews")), writingProposalPanel(), element("div",{class:"split review-split"},
-    element("section",{class:"panel"},list),pane)];
+  const categories = [
+    ["直播复盘", ["live"], "归档直播复盘报告后，会在这里按日期显示。"],
+    ["短视频复盘", ["work","wechat","douyin"], "归档作品或平台数据报告后，会在这里按日期显示。"],
+    ["公众号复盘", ["article"], ""],
+  ];
+  for (const [title, kinds, emptyText] of categories) {
+    const buttons = [];
+    for (const group of groups) {
+      for (const kind of kinds) {
+        const report = reviewMaterial(group,kind);
+        if (!report.cover && !report.notes.length) continue;
+        const selected = group.date === q.get("date") && kind === q.get("type");
+        buttons.push(element("button",{type:"button",class:"review-index-item","data-review":group.date+"/"+kind,
+          "aria-pressed":String(selected),onclick:() => select(group,kind,report,true)},
+          element("span",{},report.label),element("time",{datetime:group.date},group.date)));
+        if (selected) select(group,kind,report);
+      }
+    }
+    if (buttons.length || emptyText) lists.append(panel(title,
+      buttons.length ? element("div",{class:"review-index-items"},...buttons) : empty(emptyText)));
+  }
+  return [heading("数据复盘"), writingProposalPanel(), lists, pane];
 }
 const topicIntakes = {
   user: {label:"我提供的素材", hint:"粘贴视频链接、逐字稿或想法。较长原文可先保存到项目知识库，再填写路径。", request:"优先处理本次提供的素材。按实际拿到的原文拆解，链接打不开时说明缺口。"},
@@ -465,7 +535,7 @@ function libraryView(id) {
   if (first) openInPane(first.path, preview, id);
   return [
     heading(sections[id][0], id === "scripts" ? element("small",{class:"hint"},"近 15 天待拍") : null,
-      button("已删除", () => showRemovedNotes(id)), popout(id)),
+      button("已删除", () => showRemovedNotes(id))),
     id === "topics" ? topicIntakePanel() : null,
     element("div",{class:"split library-split"},
       listPanel,preview),
@@ -530,7 +600,7 @@ function scriptReview(note, pane) {
     if (review?.status === "running") {
       control.textContent = "DBS 审稿中…";
       control.disabled = true;
-      area.append(element("p", {class:"hint"}, (review.message||"DS 内容编导处理中")+" "+(review.taskId||"")+"。可以离开这页，稍后回到这篇稿子查看建议。"));
+      area.append(element("p", {class:"hint"}, (review.message||"内容编导处理中")+" "+(review.taskId||"")+"。可以离开这页，稍后回到这篇稿子查看建议。"));
       schedule();
     } else if (review?.status === "done" && review.items) {
       control.textContent = "查看审稿建议";
@@ -696,7 +766,7 @@ async function openInPane(path, pane, section) {
 }
 function openNoteFile(note) {
   if (note.uri && (note.type === ".md" || note.type === ".base")) return link("在 Obsidian 打开", note.uri, "button ghost");
-  return desktopButton("打开原文件", () => api("/api/open-file", {path:note.path}).then(() => toast("已请求打开原文件")).catch(showError));
+  return desktopButton("打开原文件", () => api("/api/open-file", {path:note.path, mediaRevision:state.mediaRevision}).then(() => toast("已请求打开原文件")).catch(showError));
 }
 function renderNote(note, pane, section) {
   const deletable = (section === "topics" || section === "scripts") && note.type === ".md";
@@ -798,12 +868,12 @@ function showRemovedNotes(section) {
 function rewriteFromTopic(note) {
   const platform = element("select", {name:"platform"}, ...["视频号", "抖音", "小红书"].map(name => element("option", {value:name}, name)));
   const progress = element("p", {class:"hint", role:"status"});
-  const form = element("form", {class:"panel-body"}, heading("交给 DS 内容编导改写"), element("p", {}, displayTitle(note)),
+  const form = element("form", {class:"panel-body"}, heading("交给内容编导改写"), element("p", {}, displayTitle(note)),
     field("发布平台", platform), field("补充事实或改写要求（选填）", element("textarea", {name:"guidance", maxlength:"3000", rows:"3"})),
     element("p", {class:"hint"}, "编导会按选题卡查原始出处，用你提供的事实写稿。"),
     progress, dialogActions(element("button", {class:"primary", type:"submit"}, "改写并放入文案库")));
   submitForm(form, async data => {
-    progress.textContent = "正在把选题卡交给 DS 内容编导。";
+    progress.textContent = "正在把选题卡交给内容编导。";
     try {
       const guidance = String(data.get("guidance") || "").trim();
       const result = await api("/api/topics/rewrite", {path:note.path, revision:note.revision, platform:data.get("platform"), guidance});
@@ -908,15 +978,16 @@ function deliveredVideos() {
 }
 function videoDialog(video, title) {
   const download = phoneMode ? element("a", {class:"button primary download-video", download:title + video.type,
-    href:"/api/deliveries/download?" + new URLSearchParams({path:video.path, title})}, "下载原视频") : null;
+    href:"/api/deliveries/download?" + new URLSearchParams({path:video.path, title, mediaRevision:state.mediaRevision})}, "下载原视频") : null;
   openDialog(element("div", {class:"panel-body"}, heading(title, download, button("关闭", closeDialog)),
     element("video", {class:"media-preview", src:mediaURL(video), controls:"", playsinline:"", preload:"metadata"})));
 }
 function publicationButton(video) {
+  const mediaRevision = state.mediaRevision;
   const control = button("标记已发布", async () => {
     control.disabled = true;
     try {
-      const result = await api("/api/deliveries/published", {path:video.path});
+      const result = await api("/api/deliveries/published", {path:video.path, mediaRevision});
       state.publishedDeliveries[result.path] = result.publishedAt;
       render();
       toast("已移到下方「已发布视频」");
@@ -928,12 +999,13 @@ function publicationButton(video) {
   return control;
 }
 function removeDelivery(video, title) {
+  const mediaRevision = state.mediaRevision;
   const form = element("form", {class:"panel-body"}, heading("从成品列表删除？"),
     element("p", {}, title),
     element("p", {class:"hint section-gap"}, "只从工作台列表移除，电脑上的文件会保留。可在「已删除」恢复。"),
     dialogActions(element("button", {class:"danger", type:"submit"}, "确认删除")));
   submitForm(form, async () => {
-    await api("/api/deliveries/visibility", {path:video.path, title, action:"delete"});
+    await api("/api/deliveries/visibility", {path:video.path, title, action:"delete", mediaRevision});
     closeDialog();
     await load();
     toast("已从成品列表删除");
@@ -941,6 +1013,7 @@ function removeDelivery(video, title) {
   openDialog(form);
 }
 function showRemovedDeliveries() {
+  const mediaRevision = state.mediaRevision;
   const entries = Object.values(state.removedDeliveries || {})
     .sort((a,b) => b.removedAt.localeCompare(a.removedAt));
   openDialog(element("div", {class:"panel-body"}, heading("已删除成片", button("关闭", closeDialog)),
@@ -949,7 +1022,7 @@ function showRemovedDeliveries() {
         const control = event.currentTarget;
         control.disabled = true;
         try {
-          await api("/api/deliveries/visibility", {path:entry.path, action:"restore"});
+          await api("/api/deliveries/visibility", {path:entry.path, action:"restore", mediaRevision});
           await load();
           showRemovedDeliveries();
           toast("已恢复成片");
@@ -973,7 +1046,7 @@ function deliveryCard({name, video, cover, guide, project, task, script, publica
     task ? element("p", {class:"hint"}, task.editing.template) : null,
     element("div", {class:"actions"},
       button("预览成片", () => videoDialog(video, name), "primary"),
-      project ? desktopButton("工程文件夹", () => api("/api/open-delivery", {path:video.path, kind:"project"}).catch(showError)) : null,
+       project ? desktopButton("工程文件夹", () => api("/api/open-delivery", {path:video.path, kind:"project", mediaRevision:state.mediaRevision}).catch(showError)) : null,
       guide ? button("剪辑思路", () => openNoteDialog(guide.path, "剪辑思路")) : null,
       state.publishedDeliveries[video.path] ? button("删除", () => removeDelivery(video, name), "text-danger") : publicationButton(video)));
 }
@@ -991,9 +1064,55 @@ function publishedVideoPanel(videos) {
   showCards();
   return details;
 }
+function editMediaFolder(kind, label) {
+  const mediaRevision = state.mediaRevision;
+  const input = element("input", {name:"path", value:state.mediaFolders[kind].path, required:"", spellcheck:"false"});
+  const message = element("p", {class:"hint", role:"status"});
+  const choose = button("选择文件夹…", async () => {
+    choose.disabled = true;
+    save.disabled = true;
+    message.textContent = "请在 Windows 窗口中选择文件夹。";
+    try {
+      const result = await api("/api/editing/folders/pick", {kind});
+      if (!result.cancelled) input.value = result.path;
+      message.textContent = result.cancelled ? "已取消选择，原设置保留。" : "已选中，保存后生效。";
+    } catch (error) { message.textContent = error.message; }
+    finally { choose.disabled = false; save.disabled = false; }
+  });
+  const save = element("button", {class:"primary", type:"submit"}, "保存目录");
+  const form = element("form", {class:"panel-body"}, heading(label),
+    field("本机文件夹路径", input), element("div", {class:"actions section-gap"}, choose),
+    element("p", {class:"hint section-gap"}, "也可以粘贴资源管理器复制的完整路径。保存后用于新任务，既有文件和任务留在原目录。"),
+    message, dialogActions(save));
+  submitForm(form, async data => {
+    await api("/api/editing/folders/save", {kind, path:data.get("path"), mediaRevision});
+    closeDialog();
+    await load();
+    toast(label + "已保存");
+  });
+  openDialog(form);
+}
+
+function editingFolders() {
+  const folders = state.mediaFolders;
+  const anyMissing = !folders.assets.available || !folders.deliveries.available;
+  if (phoneMode) return element("div", {class:"edit-notice"}, anyMissing ?
+    "电脑上有媒体文件夹暂不可用，请在电脑端处理。" : "素材和成片保存在连接的电脑上。");
+  const mediaRevision = state.mediaRevision;
+  return element("div", {class:"edit-notice media-folders"}, ...[["assets", "原素材库"], ["deliveries", "成片库"]].map(([kind, label]) => {
+    const folder = folders[kind];
+    const open = button("打开文件夹", () => api("/api/editing/folders/open", {kind, mediaRevision}).catch(showError));
+    open.disabled = !folder.available;
+    return element("div", {class:"media-folder-row"},
+      element("div", {}, element("strong", {}, label), element("p", {}, folder.path),
+        folder.available ? null : element("p", {class:"hint"}, "文件夹暂不可用，请连接原磁盘或重新选择。")),
+      element("div", {class:"actions"}, open, button("更换目录", () => editMediaFolder(kind, label))));
+  }));
+}
+
 function editingView() {
   const ready = state.tasks.filter(task => task.role === "剪辑专员" && task.status === "待交接"
-    && !task.deliveryPath && !task.receipt && !task.cancelledAt
+    && !task.deliveryPath && !task.archivedDelivery && !task.receipt && !task.cancelledAt
     && task.sources.some(path => /\.(mp4|mov)$/i.test(path)));
   const deliveries = deliveredVideos();
   const pending = deliveries.filter(item => !state.publishedDeliveries[item.video.path]);
@@ -1002,7 +1121,7 @@ function editingView() {
   return [
     heading("拍摄与剪辑", button(phoneMode ? "手机上传原素材" : "上传原素材", openFootageUpload, "primary"),
       button(state.bots.enabled ? "发送给剪辑专员" : "新建剪辑任务", () => openFootageForm())),
-    element("div", {class:"edit-notice"}, "原素材　"+state.phoneFootageFolder, element("br"), "剪完的视频　"+state.deliveryLibrary),
+    editingFolders(),
     panel("等待剪辑", element("div", {class:"rows"}, ...(ready.length ? ready.map(task => taskRow(task)) :
       [empty("暂无等待剪辑的素材。")]))),
     panel("成品已交付", pending.length ? element("div", {class:"delivery-grid"}, ...pending.map(deliveryCard)) :
@@ -1017,10 +1136,10 @@ function transferId() {
 function taskClock(iso) {
   return iso.slice(0, 16).replace("T", " ");
 }
-function sendFootage(file, id, label, progress, mayRenew = true) {
+function sendFootage(file, id, label, mediaRevision, progress, mayRenew = true) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/editing/upload?" + new URLSearchParams({id, name:file.name, label, intent:"store"}));
+    xhr.open("POST", "/api/editing/upload?" + new URLSearchParams({id, name:file.name, label, intent:"store", mediaRevision}));
     xhr.setRequestHeader("X-Workbench-Token", state.csrf);
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
     xhr.responseType = "json";
@@ -1028,7 +1147,7 @@ function sendFootage(file, id, label, progress, mayRenew = true) {
     xhr.onload = () => {
       if (xhr.status === 201) resolve(xhr.response);
       else if (mayRenew && xhr.status === 403 && xhr.response?.code === "expired_session") {
-        renewSession().then(() => sendFootage(file, id, label, progress, false)).then(resolve, reject);
+        renewSession().then(() => sendFootage(file, id, label, mediaRevision, progress, false)).then(resolve, reject);
       } else reject(new Error(xhr.response?.error || "原片未保存，请重试"));
     };
     xhr.onerror = () => reject(new Error("网络中断，未完成的原片请重新上传"));
@@ -1036,6 +1155,8 @@ function sendFootage(file, id, label, progress, mayRenew = true) {
   });
 }
 function openFootageUpload() {
+  const mediaRevision = state.mediaRevision;
+  const destination = state.phoneFootageFolder;
   const files = element("input", {type:"file", multiple:"", required:"",
     accept:"video/mp4,video/quicktime,image/jpeg,image/png,image/webp,image/heic,image/heif,.mp4,.mov,.jpg,.jpeg,.png,.webp,.heic,.heif"});
   const meter = element("progress", {max:"100", value:"0", hidden:"", "aria-label":"素材上传进度"});
@@ -1069,13 +1190,13 @@ function openFootageUpload() {
         const key = `${file.name}:${file.size}:${file.lastModified}:${index}`;
         if (!transfers.has(key)) transfers.set(key, transferId());
         status.textContent = `正在保存第 ${index + 1} / ${selected.length} 条 · ${file.name}`;
-        const note = await sendFootage(file, transfers.get(key), labels[index].value.trim(), ratio => { meter.value = 100 * (index + ratio) / selected.length; });
+        const note = await sendFootage(file, transfers.get(key), labels[index].value.trim(), mediaRevision, ratio => { meter.value = 100 * (index + ratio) / selected.length; });
         uploaded.push(note.path);
       }
       await load(false);
       if (form.isConnected && dialog.open) {
-        if (setupEditing) openFootageForm(uploaded);
-        else showStoredFootage(uploaded);
+        if (setupEditing && state.mediaRevision === mediaRevision) openFootageForm(uploaded);
+        else showStoredFootage(uploaded, destination);
       }
     } catch (error) {
       status.textContent = error.message;
@@ -1087,22 +1208,24 @@ function openFootageUpload() {
   });
   openDialog(form);
 }
-function showStoredFootage(paths) {
+function showStoredFootage(paths, destination = state.phoneFootageFolder) {
   const prefix = footageFolder + "/";
   openDialog(element("section",{class:"panel-body"},heading("原素材已保存到电脑"),
     element("p",{},paths.length+" 份素材已保存到素材库。"),
-    element("p",{class:"hint"},state.phoneFootageFolder),
+    phoneMode ? null : element("p",{class:"hint"},destination),
     element("ul",{class:"stored-footage-paths"},...paths.map(path=>element("li",{},path.slice(prefix.length)))),
     element("div",{class:"dialog-actions"},button("完成",closeDialog,"primary"))));
 }
 function openFootageForm(uploaded = []) {
+  const mediaRevision = state.mediaRevision;
+  const canSend = canDispatchRole("剪辑专员");
   const scripts = scriptNotes();
   const library = state.notes.inbox.filter(note => note.path.startsWith(footageFolder + "/"));
   const images = new Set([...posterTypes, ".heic", ".heif"]);
   const footage = library.filter(note => videoTypes.has(note.type) || images.has(note.type));
   if (!footage.some(note=>videoTypes.has(note.type))) {
-    openDialog(element("div", {class:"panel-body"}, heading("发送给剪辑专员"), empty("素材已保存在电脑。请再添加要剪的主视频。"),
-      dialogActions(button("手机上传原素材", openFootageUpload, "primary"))));
+    openDialog(element("div", {class:"panel-body"}, heading("新建剪辑任务"), empty("请先上传一段 MP4 或 MOV 主视频。"),
+      dialogActions(button(phoneMode ? "手机上传原素材" : "上传原素材", openFootageUpload, "primary"))));
     return;
   }
   const ordered = new Set(uploaded);
@@ -1150,14 +1273,16 @@ function openFootageForm(uploaded = []) {
     template.addEventListener("change",mark);mark();picks.append(tile);
   });
   const status = element("p", {class:"hint", role:"status"}, uploaded.length ? `已保存 ${uploaded.length} 份素材到电脑。` : "");
-  const form = element("form", {class:"panel-body editing-form"}, heading("发送给剪辑专员"), assets,
+  const form = element("form", {class:"panel-body editing-form"}, heading("新建剪辑任务", button("上传更多素材", openFootageUpload)), assets,
     field("对应文案（选填）", script), field("素材名称（选填）", element("input", {name:"label", maxlength:"80"})),
     field("剪辑模板", template), picks, insertList,
     field("额外要求（选填）", element("textarea", {name:"remarks", maxlength:"2000", rows:"3",
       placeholder:"例如：说到“打开知识库”时插入图 1；说到“点同步”时插入图 2。需要生成示意图也写在这里。"})),
     field("电脑素材库里的剪辑说明（选填）",instructions),
-    status, dialogActions(element("button", {class:"primary", type:"submit", value:"now"}, state.bots.enabled ? "立刻剪辑" : "生成剪辑任务"),
-      state.bots.enabled ? element("button", {class:"secondary", type:"submit", value:"night"}, "凌晨 1 点剪辑") : null,
+    status, element("p", {class:"hint"}, canSend ? "可以立即派送、预约派送或仅保存。" : "剪辑岗位未接通。保存任务后，可复制任务内容手动交接。"),
+    dialogActions(canSend ? element("button", {class:"primary", type:"submit", value:"now"}, "保存并发送") : null,
+      canSend ? element("button", {class:"secondary", type:"submit", value:"night"}, "预约凌晨 1 点派送") : null,
+      element("button", {class:canSend ? "secondary" : "primary", type:"submit", value:"manual"}, "仅保存任务"),
       uploaded.length ? button("仅上传到工作台",()=>showStoredFootage(uploaded),"secondary") : null));
   const requestId = transferId().replace(/^(\w{8})(\w{4})(\w{4})(\w{4})(\w{12})$/, "$1-$2-$3-$4-$5");
   form.addEventListener("submit", async event => {
@@ -1166,14 +1291,17 @@ function openFootageForm(uploaded = []) {
     if (!timing) return;
     const fields = new FormData(form);
     const inputs = {assets:chosen("main"), broll:chosen("broll"), instructionsFile:fields.get("instructionsFile"),
-      script:fields.get("script"), label:fields.get("label"), template:fields.get("template"), remarks:fields.get("remarks"), requestId, timing};
+      script:fields.get("script"), label:fields.get("label"), template:fields.get("template"), remarks:fields.get("remarks"), requestId, timing, mediaRevision};
     if (!inputs.assets.length) {status.textContent="请至少选一个主视频。";return;}
     const controls = form.querySelectorAll(".dialog-actions button");
     controls.forEach(control => { control.disabled = true; });
     try {
       const task = await api("/api/editing/submit", inputs);
       await load();
-      openTask(state.tasks.find(item => item.id === task.id) || task);
+      const current = state.tasks.find(item => item.id === task.id) || task;
+      openTask(current);
+      if (timing === "now") await startHandoff(current);
+      else if (timing === "manual") toast("剪辑任务已保存，未派送");
     } catch (error) {
       status.textContent = error.message;
       showError(error);
@@ -1183,11 +1311,11 @@ function openFootageForm(uploaded = []) {
 }
 function taskView() {
   return [
-    heading("协作任务", popout("tasks"),
+    heading("协作任务",
       desktopButton("新建编导任务", () => openTaskForm({role:"内容编导"}), "primary"),
-      desktopButton("新建剪辑任务", () => openTaskForm({role:"剪辑专员"}), "secondary")),
+      desktopButton("新建剪辑任务", () => openFootageForm(), "secondary")),
     element("div", {class:"task-board"}, panel("任务与回执", element("div",{class:"rows task-rows"}, ...(state.tasks.length ? state.tasks.map(task => taskRow(task)) :
-      [empty("暂无工作台任务。建好后可将任务卡交给现有 DS Bot 岗位。")])))),
+      [empty("暂无任务。创建后可手动交接，连接自己的数字员工后也可以从工作台发送。")])))),
   ];
 }
 async function openBot() {
@@ -1200,15 +1328,72 @@ async function openBot() {
 function botView() {
   const bot = state.bots;
   return [
-    heading("数字员工", popout("bots"), bot.appAvailable ? desktopButton("打开 DS Bot", openBot, "primary") : null),
+    heading("数字员工", desktopButton("从 DS Bot 同步", () => syncEmployees(), "primary"),
+      bot.groupChoices.length > 1 ? desktopButton("选择工作群", () => chooseEmployeeGroup(bot)) : null,
+      bot.appAvailable ? desktopButton("打开 DS Bot", openBot) : null),
     panel(bot.group || (bot.enabled ? "工作群待连接" : "手动交接"), element("div",{class:"panel-body hint"},
-      bot.enabled ? "可直接编辑项目知识库里的岗位说明。" : "可查看岗位说明、新建任务、复制指令。连接数字员工后可自动派送。")),
+      bot.group ? `已匹配 ${bot.roles.filter(role => role.connected).length} / ${bot.roles.length} 个岗位。` : bot.issue,
+      bot.enabled ? "" : " 派送未启用。同步名单后仍可手动交接。")),
     element("div",{class:"role-grid section-gap"},...bot.roles.map(role => element("article",{class:"panel role"},
-      element("h2",{},role.name), element("p",{class:"muted"},role.connected ? "工作目录 · " + state.vault : "工作目录待确认"),
-      element("div",{class:"actions"},badge(role.inGroup ? "在工作群" : "群成员待核对",role.inGroup ? "good" : "warn"),
-        button("岗位说明",() => openHandbook(role))),
-      desktopButton("新建岗位任务",()=>openTaskForm({role:role.name}),"ghost")))),
+      element("h2",{},role.name), element("p",{class:"muted"},role.connected ? `DS Bot · ${role.botName}` : `${role.id} · 待绑定 DS Bot`),
+      element("div",{class:"actions"},badge(role.inGroup ? "群与知识库已核对" : "待绑定",role.inGroup ? "good" : "warn"),
+        button("岗位说明",() => openHandbook(role)), desktopButton("编辑名称和绑定", () => editEmployee(role))),
+      desktopButton("新建岗位任务",()=>role.id === "剪辑专员" ? openFootageForm() : openTaskForm({role:role.id}),"ghost")))),
   ];
+}
+async function syncEmployees(groupId) {
+  try {
+    state.bots = await api("/api/bots/sync", groupId ? {groupId} : {});
+    render();
+    const bot = state.bots;
+    if (!bot.group && bot.groupChoices.length > 1) {
+      chooseEmployeeGroup(bot);
+      return;
+    }
+    if (bot.group) {
+      if (groupId && dialog.open) closeDialog();
+      toast(`已同步「${bot.group}」。未匹配的岗位可以手动绑定。`);
+    } else {
+      toast(bot.issue, true);
+    }
+  } catch (error) { showError(error); }
+}
+function chooseEmployeeGroup(bot) {
+  const group = element("select", {name:"group", required:""}, element("option", {value:""}, "选择工作群"),
+    ...bot.groupChoices.map(item => element("option", {value:item.id}, `${item.name} · ${item.id}`)));
+  group.value = bot.groupId || "";
+  const form = element("form", {class:"panel-body"}, heading("选择 DS Bot 工作群"),
+    field("匹配本知识库的工作群", group), dialogActions(element("button", {type:"submit", class:"primary"}, "确认并同步")));
+  submitForm(form, async data => { await syncEmployees(data.get("group")); });
+  openDialog(form);
+}
+function editEmployee(role) {
+  const choices = state.bots.candidates;
+  const selection = role.mapping === null ? "auto" : role.mapping ? "bot:" + role.mapping : "none";
+  const name = element("input", {name:"name", required:"", maxlength:"60", value:role.name});
+  const options = [element("option", {value:"auto"}, "按默认岗位名称自动匹配"), element("option", {value:"none"}, "暂不绑定")];
+  options.push(...choices.map(bot => element("option", {value:"bot:" + bot.id}, `${bot.name} · ${bot.id}`)));
+  if (role.mapping && !choices.some(bot => bot.id === role.mapping)) {
+    options.push(element("option", {value:selection}, "保留现有绑定 · 成员当前不可用"));
+  }
+  const binding = element("select", {name:"binding"}, ...options);
+  binding.value = selection;
+  const form = element("form", {class:"panel-body"}, heading("编辑数字员工"), field("显示名称", name),
+    field("指定 DS Bot 成员", binding),
+    element("p", {class:"hint"}, choices.length ? "只列出指定群里使用本知识库的成员。" : "请先同步 DS Bot 工作群，或只修改显示名称。"),
+    dialogActions(element("button", {type:"submit", class:"primary"}, "保存")));
+  submitForm(form, async data => {
+    const values = {roleId:role.id, name:data.get("name")};
+    if (data.get("binding") !== selection) {
+      const selected = data.get("binding");
+      values.botId = selected === "auto" ? null : selected === "none" ? "" : selected.slice(4);
+    }
+    state.bots = await api("/api/bots/update", values);
+    closeDialog();
+    await load();
+    toast("数字员工已更新");
+  });
+  openDialog(form);
 }
 function dispatchText(task) {
   return task.instruction + "\n工作台入口：" + location.origin + "/#tasks";
@@ -1218,7 +1403,7 @@ async function startHandoff(task, control) {
   try {
     const result = await api(task.editing ? "/api/editing/dispatch" : "/api/tasks/dispatch", {id:task.id});
     await load();
-    toast(result.handoffSource === "DS Bot 已接收" ? "DS Bot 已接收，交给「" + result.role + "」" : result.status);
+    toast(result.handoffSource === "DS Bot 已接收" ? "已发送给「" + (result.recipient?.name || result.roleName || result.role) + "」" : result.status);
     if (dialog.open) openTask(result);
   } catch (error) {
     await load();
@@ -1232,7 +1417,7 @@ async function startHandoff(task, control) {
 async function copyManualHandoff(task) {
   try {
     await copyText(dispatchText(task));
-    toast("已复制给「" + task.role + "」的指令");
+    toast("已复制给「" + (task.roleName || task.role) + "」的指令");
   } catch (error) { showError(error); }
 }
 function openTask(task) {
@@ -1247,9 +1432,11 @@ function openTask(task) {
       catch (error) { showError(error); }
     }));
     if (task.deliveryPath) actions.push(button("预览成片", () => videoDialog({path:task.deliveryPath, type:".mp4"}, edit.name), "primary"));
+    else if (task.deliveryFolderAvailable) actions.push(desktopButton("打开原交付目录", () =>
+      api("/api/editing/open-task-folder", {id:task.id}).catch(showError)));
   }
   if (!edit && !phoneMode && task.status === "待交接" && !pendingDispatch) {
-    if (state.bots.enabled) actions.push(button(task.manualRetry ? "重试交接" : "发送给" + task.role, event => startHandoff(task,event.currentTarget), "primary"));
+    if (canDispatchRole(task.role)) actions.push(button(task.manualRetry ? "重试交接" : "发送给" + (task.roleName || task.role), event => startHandoff(task,event.currentTarget), "primary"));
     actions.push(button("复制指令", () => copyManualHandoff(task)));
   }
   if (!phoneMode && task.status === "待交接") {
@@ -1265,11 +1452,11 @@ function openTask(task) {
     if (task.status === "经理核对失败 · 待处理") actions.push(button("重试经理核对", () => taskAction(task, "retry_receipt")));
   }
   openDialog(element("div",{class:"panel-body"},
-    heading(task.title, taskStatus(task)), element("p",{class:"hint"},task.role + " · " + task.id),
+    heading(task.title, taskStatus(task)), element("p",{class:"hint"},(task.roleName || task.role) + " · " + task.id),
     element("div",{class:"actions section-gap"},...actions),
     pendingDispatch ? element("p", {class:"hint"}, "请先核对接收方的对话。确认未接收后可手动重试。") : null,
-    element("p",{class:"hint section-gap"},"任务对象是「" + task.role + "」。" +
-      (state.bots.enabled ? "数字员工确认接收后，工作台更新交接状态。" : "交给负责人后，可手动登记已交接。") + "回执会出现在这里。"),
+    element("p",{class:"hint section-gap"}, task.recipient ? `实际接收人：${task.recipient.name}。` :
+      canDispatchRole(task.role) ? "数字员工确认接收后，工作台更新交接状态。" : "此任务可手动交接。交给负责人后，可登记已交接。"),
     element("pre",{class:"task-guide"},edit ? task.objective + "\n\n资料文件\n" + task.editInputPaths.join("\n") + "\n\n成片交付目录 " + task.deliveryFolder : dispatch),
     edit && task.editDispatchError ? element("p", {class:"hint section-gap"}, task.editDispatchError) : null,
     task.receiptSummary ? element("p",{class:"hint"},task.receiptSummary) : null,
@@ -1301,11 +1488,22 @@ function submitForm(form, action) {
   });
 }
 function openTaskForm({role, source, objective = ""} = {}) {
+  const mediaRevision = state.mediaRevision;
   selectedSources.clear();
   if (source) selectedSources.set(source.path, source.name);
   const id = transferId().replace(/^(\w{8})(\w{4})(\w{4})(\w{4})(\w{12})$/, "$1-$2-$3-$4-$5");
   const owner = element("select",{name:"role",required:""},
-    ...roles.map(name => element("option",{value:name,selected:name === (role || "内容编导") ? "" : undefined},name)));
+    ...state.bots.roles.map(employee => element("option",{value:employee.id,selected:employee.id === (role || "内容编导") ? "" : undefined},employee.name)));
+  const dispatchButton = element("button", {class:"primary", type:"submit", value:"dispatch"}, "保存并发送");
+  const handoffHint = element("p", {class:"hint", role:"status"});
+  function updateHandoff() {
+    const available = canDispatchRole(owner.value);
+    dispatchButton.hidden = !available;
+    dispatchButton.disabled = !available;
+    handoffHint.textContent = available ? "可直接发送给已绑定的数字员工，也可仅保存。" : "此岗位未接通。保存任务只会生成任务卡，可手动交接。";
+  }
+  owner.addEventListener("change", updateHandoff);
+  updateHandoff();
   const sourcePick = element("select",{"aria-label":"选择任务资料"});
   const sourceChoices = libraryKeys.flatMap(key => (key === "scripts" ? scriptNotes() : state.notes[key]).slice(0,25));
   sourcePick.append(element("option",{value:""},"选择最近使用的资料"),
@@ -1327,12 +1525,14 @@ function openTaskForm({role, source, objective = ""} = {}) {
     field("希望完成什么",element("textarea",{name:"objective",required:"",maxlength:"8000"},objective)),
     field("怎样算交付",element("textarea",{name:"acceptance",required:"",maxlength:"3000",rows:"2"})),
     field("任务资料",sourcePick),chips,
-    element("p",{class:"hint"},"本次任务会带上 " + state.rules.length + " 份默认规则的当前版本。"),
-    dialogActions(element("button",{class:"primary",type:"submit"},"生成任务卡")));
-  submitForm(form,async data => {
-    const task=await api("/api/tasks",{...Object.fromEntries(data),requestId:id,sources:[...selectedSources.keys()]});
+    handoffHint, element("p",{class:"hint"},"本次任务会带上 " + state.rules.length + " 份默认规则的当前版本。"),
+    dialogActions(element("button",{class:"secondary",type:"submit", value:"save"},"仅保存任务"), dispatchButton));
+  submitForm(form, async (data, submitter) => {
+    const task=await api("/api/tasks",{...Object.fromEntries(data),requestId:id,sources:[...selectedSources.keys()],mediaRevision});
     await load();
     openTask(task);
+    if (submitter?.value === "dispatch") await startHandoff(task);
+    else toast("任务已保存，未派送");
   });
   openDialog(form);
 }
@@ -1344,7 +1544,7 @@ function writingView() {
   const selector=element("select",{"aria-label":"改写为"},
     ...[["script","口播稿"],["topic","选题"]].map(([v,n])=>element("option",{value:v},n)));
   const save=button("同步到知识库",()=>submit(false),"secondary");
-  const rewrite=button("交给 DS 内容编导",()=>submit(true),"secondary");
+  const rewrite=button("交给内容编导",()=>submit(true),"secondary");
   const adopt=button("直接采纳为文案稿",openAdoption,"primary");
   const box=element("div",{class:"panel writing-sheet"},element("div",{class:"panel-body"},
     dateField,editor,element("div",{class:"actions"},save,selector,rewrite,adopt),status,output));
@@ -1367,7 +1567,7 @@ function writingView() {
     let pending=false;
     for(const [kind,item] of Object.entries(result.results)) {
       const label={script:"口播稿",topic:"选题",adopted:"原文定稿"}[kind];
-      if(item.status==="running") {pending=true;output.append(element("p",{},label+" · "+(item.message||"等待 DS 内容编导")+" "+(item.taskId||"")));continue;}
+      if(item.status==="running") {pending=true;output.append(element("p",{},label+" · "+(item.message||"等待内容编导")+" "+(item.taskId||"")));continue;}
       if(item.status==="failed") {output.append(element("p",{},label+"："+item.error));continue;}
       const open=async()=>{
         await load(false);
@@ -1443,7 +1643,7 @@ function writingView() {
       if(convert) {
         resultRevision=result.resultRevision;
         storeDraft();
-        status.textContent="DS 内容编导任务和结果见下方。同步原文请点「同步到知识库」。";
+        status.textContent="内容编导任务和结果见下方。同步原文请点「同步到知识库」。";
       } else {
         revision=result.revision;resultRevision="";
         try {localStorage.removeItem(key());}catch(_){}
@@ -1464,6 +1664,7 @@ function render() {
   if (!state) return;
   document.title = state.displayName;
   document.querySelector("#workspace-name").textContent = state.displayName;
+  drawBrand(state.brand);
   document.querySelector("#open-bot").hidden = phoneMode || !state.bots.appAvailable;
   const obsidian = document.querySelector("#obsidian");
   obsidian.href = state.obsidian;

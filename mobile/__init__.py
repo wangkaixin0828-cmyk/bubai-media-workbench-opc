@@ -23,7 +23,7 @@ SESSION_AGE = 30 * 24 * 60 * 60
 MAX_UPLOAD = 16 * 1024**3
 READS = frozenset({
     "/", "/app.js", "/styles.css", "/api/session", "/api/overview", "/api/workday", "/api/writing",
-    "/api/note", "/api/media", "/api/tasks", "/api/deliveries/download",
+    "/api/note", "/api/media", "/api/tasks", "/api/deliveries/download", "/api/brand/logo",
 })
 WRITES = frozenset({
     "/api/handbook", "/api/writing-rule/adopt", "/api/deliveries/published", "/api/deliveries/visibility",

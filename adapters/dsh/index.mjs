@@ -1,6 +1,6 @@
 import { createServer } from 'node:http'
 import { readFile, realpath } from 'node:fs/promises'
-import { resolve, join, dirname } from 'node:path'
+import { resolve, join, dirname, isAbsolute } from 'node:path'
 import { timingSafeEqual } from 'node:crypto'
 
 export const name = 'student-handoff'
@@ -26,16 +26,24 @@ async function readSettings() {
 }
 
 const ROLE_NAMES = new Set(['项目经理','内容编导','剪辑专员','复盘顾问','社群运营','产品经理','直播运营'])
-const rows = value => Array.isArray(value) ? value : Object.values(value ?? {})
+function rows(value) {
+  if (Array.isArray(value)) return value.filter(item => item && typeof item === 'object')
+  return Object.entries(value ?? {}).filter(([, item]) => item && typeof item === 'object')
+    .map(([id, item]) => ({...item, id:item.id ?? id}))
+}
 const windowsPath = path => resolve(path).toLowerCase()
 
-export function findRole(roster, role, settings) {
-  const groups = rows(roster.rooms).filter(room => room.name === settings.group)
+export function findRole(roster, role, settings, recipient = null) {
+  const groups = rows(roster?.rooms).filter(room => room.name === settings.group &&
+    (!recipient || room.id === recipient.groupId))
   if (groups.length !== 1 || !ROLE_NAMES.has(role)) return null
-  const members = new Set(groups[0].members.map(member => typeof member === 'string' ? member : member.botId))
-  const matches = rows(roster.bots).filter(bot => bot.name === role && members.has(bot.id) &&
-    typeof bot.workDir === 'string' && windowsPath(bot.workDir) === windowsPath(settings.vault))
-  return matches.length === 1 ? matches[0] : null
+  if (!Array.isArray(groups[0].members)) return null
+  const members = new Set(groups[0].members.map(member => typeof member === 'string' ? member : member?.botId))
+  const bots = rows(roster?.bots)
+  const matches = bots.filter(bot => (recipient ? bot.id === recipient.botId : bot.name === role) &&
+    typeof bot.id === 'string' && members.has(bot.id) && typeof bot.workDir === 'string' &&
+    isAbsolute(bot.workDir) && windowsPath(bot.workDir) === windowsPath(settings.vault))
+  return matches.length === 1 && bots.filter(bot => bot.id === matches[0].id).length === 1 ? matches[0] : null
 }
 
 function sameSecret(expected, provided) {
@@ -76,7 +84,7 @@ async function taskPrompt(task, settings) {
     '成片回传目录：' + task.deliveryFolder,
   ] : []
   return [
-    '一人公司工作台任务交接。指定岗位：' + task.role,
+    '一人公司工作台任务交接。指定岗位：' + (task.roleName || task.role),
     '任务编号：' + task.id,
     '任务卡：' + file,
     ...edits,
@@ -88,7 +96,9 @@ async function taskPrompt(task, settings) {
 function nativeApi(ctx) {
   let cookie = ''
   return async (endpoint, payload) => {
-    const base = `${ctx.webServer.protocol}//127.0.0.1:${ctx.webServer.port}`
+    const protocol = String(ctx.webServer.protocol).replace(/:$/, '')
+    if (protocol !== 'http' && protocol !== 'https') throw new Error('DSH 本机协议不可用')
+    const base = `${protocol}://127.0.0.1:${ctx.webServer.port}`
     if (!cookie) {
       const auth = await fetch(ctx.connection.authenticatedUrl(base + '/'), {
         redirect: 'manual', signal: AbortSignal.timeout(6000),
@@ -118,11 +128,12 @@ export async function apply(ctx) {
   if (!/^[0-9a-f]{64}$/.test(secret)) throw new Error('学员交接密钥无效')
   ctx.effect(() => {
     const call = nativeApi(ctx)
+    const inFlight = new Set()
     const server = createServer(async (req, res) => {
       if (req.headers.host !== settings.host || req.headers.origin || !sameSecret(secret, req.headers['x-workbench-key'])) {
         return respond(res, 403, {error:'仅接受本机学员工作台'})
       }
-      if (req.method === 'GET' && req.url === '/health') return respond(res, 200, {app:name})
+      if (req.method === 'GET' && req.url === '/health') return respond(res, 200, {app:name, recipientProtocol:1})
       if (req.method === 'GET' && req.url === '/editor-ready') {
         try {
           const result = await call('state', {})
@@ -134,31 +145,40 @@ export async function apply(ctx) {
       }
       if (req.method !== 'POST' || req.url !== '/dispatch') return respond(res, 404, {error:'入口不存在'})
       let handing = false
+      let claimed = null
       try {
         const input = await payload(req)
-        if (typeof input?.id !== 'string' || !/^WA-\d{8}-[0-9a-f]{8}$/.test(input.id)) {
-          return respond(res, 400, {error:'任务编号无效'})
+        if (typeof input?.id !== 'string' || !/^WA-\d{8}-[0-9a-f]{8}$/.test(input.id) ||
+            typeof input.attempt !== 'string' || !/^[0-9a-f]{32}$/.test(input.attempt)) {
+          return respond(res, 400, {error:'本次派送编号无效，请更新工作台与桥接组件。'})
         }
+        if (inFlight.has(input.id)) return respond(res, 409, {uncertain:true,error:'任务正在派送，请先核对接收情况。'})
+        claimed = input.id
+        inFlight.add(claimed)
         const response = await fetch(settings.desktop + '/api/tasks?paths=library', {signal:AbortSignal.timeout(5000)})
         if (!response.ok) return respond(res, 503, {error:'工作台任务列表无法读取'})
         const task = (await response.json()).find(task => task.id === input.id)
-        if (!task || task.status !== '待交接' || !ROLE_NAMES.has(task.role)) {
-          return respond(res, 409, {error:'该任务不处于可发送状态'})
+        const recipient = task?.dispatchRecipient
+        if (!task || task.status !== '待交接' || task.dispatchAttempt !== input.attempt || !ROLE_NAMES.has(task.role) ||
+            !recipient?.botId || !recipient.groupId) {
+          return respond(res, 409, {error:'该任务不处于可发送状态或缺少本次接收人。'})
         }
         if (task.editing && Date.parse(task.editing.runAt) > Date.now()) {
           return respond(res, 409, {error:'未到预约剪辑时间'})
         }
         const result = await call('state', {})
-        const bot = result.ok === true && findRole(result.value, task.role, settings)
-        if (!bot) return respond(res, 409, {error:'未在学员工作群确认同名岗位及 DS 知识库'})
+        const bot = result.ok === true && findRole(result.value, task.role, settings, recipient)
+        if (!bot) return respond(res, 409, {error:'未发送。接收人已离开指定群、身份重复或知识库路径已变化，请重新同步岗位。'})
         const text = await taskPrompt(task, settings)
         handing = true
-        const reply = await call('send', {sessionId:bot.id, text})
+        const reply = await call('send', {sessionId:bot.id, text, requestId:`student-workbench:${task.id}:${bot.id}`})
         if (reply.ok !== true || reply.value !== true) return respond(res, 502, {uncertain:true,error:'DS Bot 未确认收到，请先查看对应岗位对话'})
-        return respond(res, 200, {accepted:true, role:task.role})
+        return respond(res, 200, {accepted:true, role:task.role, botId:bot.id, groupId:recipient.groupId})
       } catch {
         return respond(res, 502, {uncertain:handing,error:handing ?
           '发送结果待核对，请先查看对应岗位对话' : 'DS Bot 原生连接暂时不可用'})
+      } finally {
+        if (claimed) inFlight.delete(claimed)
       }
     })
     server.requestTimeout = 45000

@@ -93,7 +93,7 @@ def receipt_evidence(s,t):
                     break
         except (OSError,ValueError):
             continue
-    return [str(s.media_key(f)) for f in evidence[:60]]
+    return [str(s.media_key(f, t.get("mediaDirectories", {}))) for f in evidence[:60]]
 
 
 def check_receipt(s, t, *, retry_failed=False):

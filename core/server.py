@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import shutil
+import bot_roles
 import role_jobs
 import threading
 import uuid
@@ -13,6 +14,8 @@ import time
 import workday
 import editorial
 import daily_writing
+import branding
+import media_directories
 import review_edits
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -45,6 +48,10 @@ MEDIA_SPACE = Path("媒体库")
 ASSETS = MEDIA_SPACE / "素材库"
 EXPORTS = MEDIA_SPACE / "成片库"
 MEDIA_HOME = CONFIG.media
+MEDIA_ALIASES = {ASSETS: "assets", EXPORTS: "deliveries"}
+MEDIA_DEFAULTS = {kind: MEDIA_HOME / key.relative_to(MEDIA_SPACE) for key, kind in MEDIA_ALIASES.items()}
+MEDIA_SETTINGS = STATE / f"media-directories-{CONFIG_ID}.json"
+MEDIA_SELECTION = media_directories.load(MEDIA_SETTINGS)
 LEGACY_DELIVERIES = PROJECT / "内容资产/03-成品库"
 HISTORY_KEY = EXPORTS / "历史交付"
 HISTORY_DIR = MEDIA_HOME / HISTORY_KEY.relative_to(MEDIA_SPACE)
@@ -111,6 +118,68 @@ def atom(path, raw):
 def write_json(path, data):
     atom(path, (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode())
 
+
+def media_location(kind, selections=None):
+    selections = MEDIA_SELECTION if selections is None else selections
+    selection = selections.get(kind)
+    return Path(selection["path"]) if selection else MEDIA_DEFAULTS[kind]
+
+
+def media_available(kind, selections=None):
+    selections = MEDIA_SELECTION if selections is None else selections
+    return media_directories.available(media_location(kind, selections), selections.get(kind))
+
+
+def media_revision():
+    current = {kind: {"path": str(media_location(kind)), "selection": MEDIA_SELECTION.get(kind)}
+               for kind in media_directories.KINDS}
+    return digest(json.dumps(current, ensure_ascii=False, sort_keys=True).encode())
+
+
+def check_media_revision(revision):
+    if revision is not None and revision != media_revision():
+        raise Conflict("电脑上的媒体目录已变化，请刷新后重新选择文件。")
+
+
+def media_folder_state():
+    return {kind: {"path": str(media_location(kind)), "available": media_available(kind)}
+            for kind in media_directories.KINDS}
+
+
+def snapshot_media_directories():
+    return {kind: MEDIA_SELECTION.get(kind) or media_directories.identify(media_location(kind))
+            for kind in media_directories.KINDS if media_available(kind)}
+
+
+def manage_media_folder(action, data):
+    global MEDIA_SELECTION
+    kind = data.get("kind")
+    if kind not in media_directories.KINDS:
+        raise ValueError("请选择原素材库或成片库。")
+    if action == "pick":
+        path = media_directories.pick_windows(media_location(kind))
+        return {"path": path, "cancelled": path is None}
+    if action == "open":
+        with LOCK:
+            check_media_revision(data.get("mediaRevision"))
+            if not media_available(kind):
+                raise ValueError("这个文件夹暂不可用，请连接磁盘或重新选择。")
+            open_local(media_location(kind))
+        return {"opened": True}
+    with LOCK:
+        check_media_revision(data.get("mediaRevision"))
+        other = "deliveries" if kind == "assets" else "assets"
+        protected = (VAULT, CONFIG.personal, STATE, APP, media_location(other),
+                     *REVIEW_FOLDERS.values(), MEDIA_DEFAULTS[other])
+        selected = media_directories.selection(data.get("path"), protected)
+        if Path(selected["path"]).is_relative_to(HISTORY_DIR):
+            raise ValueError("请选择历史交付之外的文件夹。")
+        updated = {**MEDIA_SELECTION, kind: selected}
+        if updated != MEDIA_SELECTION:
+            write_json(MEDIA_SETTINGS, updated)
+            MEDIA_SELECTION = updated
+        return {"mediaFolders": media_folder_state(), "mediaRevision": media_revision()}
+
 def review_directory(key):
     """An ordinary vault folder stays authoritative until it is moved."""
     original = VAULT / key
@@ -130,17 +199,22 @@ def review_directory(key):
             return folder if folder.resolve() == folder else None
     return original
 
-def resolve(rel):
+def resolve(rel, selections=None, *, verify_media=True):
     path = Path(rel)
     if path.root or path.drive or any(part.startswith(".") or ":" in part for part in path.parts):
         raise ValueError("路径超出一人公司工作台范围")
     if path.is_relative_to(MEDIA_SPACE):
-        if not any(path.is_relative_to(node) for node in (ASSETS, EXPORTS)) or path.is_relative_to(HISTORY_KEY):
-            raise ValueError("只支持指定的素材库或成片库")
-        target = MEDIA_HOME / path.relative_to(MEDIA_SPACE)
-        if target.resolve() != target:
-            raise ValueError("媒体路径指向外部目录")
-        return target
+        for root, kind in MEDIA_ALIASES.items():
+            if path.is_relative_to(root) and not path.is_relative_to(HISTORY_KEY):
+                target = media_location(kind, selections) / path.relative_to(root)
+                if verify_media:
+                    current = MEDIA_SELECTION if selections is None else selections
+                    if kind in current and not media_available(kind, current):
+                        raise ValueError("媒体文件夹暂不可用，请连接原磁盘或重新选择。")
+                    if target.resolve() != target:
+                        raise ValueError("媒体路径指向外部目录")
+                return target
+        raise ValueError("只支持指定的素材库或成片库")
     if path.is_relative_to(REVIEW_ROOT):
         for key in REVIEW_FOLDERS:
             if path.is_relative_to(key):
@@ -167,9 +241,13 @@ def resolve(rel):
             return archived
     return target
 
-def media_key(path):
+def media_key(path, selections=None):
     if path.is_relative_to(HISTORY_DIR):
         return LEGACY_DELIVERIES / path.relative_to(HISTORY_DIR)
+    for root, kind in MEDIA_ALIASES.items():
+        base = media_location(kind, selections)
+        if path.is_relative_to(base):
+            return root / path.relative_to(base)
     if path.is_relative_to(MEDIA_HOME):
         for key, folder in REVIEW_FOLDERS.items():
             if path.is_relative_to(folder):
@@ -179,14 +257,14 @@ def media_key(path):
         return MEDIA_SPACE / path.relative_to(MEDIA_HOME)
     return path.relative_to(VAULT)
 
-def relative_file(rel):
+def relative_file(rel, selections=None):
     path = Path(rel)
     roots = [r for group in VIEWS.values() for r in group] + [PROJECT / "岗位说明书"]
     if path not in EXTRA and not any(path.is_relative_to(r) for r in roots):
         raise ValueError("该文件未接入一人公司工作台")
     if path.is_relative_to(ASSETS) and path.suffix.lower() not in EDIT_VIDEOS | EDIT_IMAGES | EDIT_NOTES:
         raise ValueError("请选择素材库里的视频、插图或剪辑说明")
-    target = resolve(path)
+    target = resolve(path, selections)
     if not target.is_file() or target.suffix.lower() not in TYPES:
         raise ValueError("找不到可打开的文件")
     return target
@@ -204,36 +282,60 @@ def delivery_video(rel, include_removed=False):
 def delivery_visibility_key(key):
     return (key.parent if key.is_relative_to(LEGACY_DELIVERIES) else key).as_posix()
 
-def published_deliveries():
+def read_delivery_state(path):
     try:
-        return json.loads((STATE / "delivery-published.json").read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
+
+
+def delivery_state_file(name, path):
+    selection = MEDIA_SELECTION.get("deliveries")
+    if Path(path).is_relative_to(EXPORTS) and selection and media_location("deliveries") != MEDIA_DEFAULTS["deliveries"]:
+        scope = digest(json.dumps(selection, ensure_ascii=False, sort_keys=True).encode())[:24]
+        return STATE / ("delivery-folders-" + CONFIG_ID) / scope / name
+    return STATE / name
+
+
+def delivery_state(name):
+    default = STATE / name
+    active = delivery_state_file(name, EXPORTS)
+    base = read_delivery_state(default)
+    if active == default:
+        return base
+    return {**{key: value for key, value in base.items() if not Path(key).is_relative_to(EXPORTS)},
+            **read_delivery_state(active)}
+
+
+def published_deliveries():
+    return delivery_state("delivery-published.json")
+
 
 def mark_delivery_published(data):
     with LOCK:
+        check_media_revision(data.get("mediaRevision"))
         rel = media_key(delivery_video(data.get("path", ""))).as_posix()
-        published = published_deliveries()
+        state_file = delivery_state_file("delivery-published.json", rel)
+        published = read_delivery_state(state_file)
         if rel not in published:
             published[rel] = now()
-            write_json(STATE / "delivery-published.json", published)
+            write_json(state_file, published)
     return {"path": rel, "publishedAt": published[rel]}
 
 def removed_deliveries():
-    try:
-        return json.loads((STATE / "delivery-removed.json").read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
+    return delivery_state("delivery-removed.json")
 
 def change_delivery_visibility(data):
     action = data.get("action")
     if action not in {"delete", "restore"}:
         raise ValueError("请选择删除或恢复成片")
     with LOCK:
+        check_media_revision(data.get("mediaRevision"))
         video = delivery_video(data.get("path", ""), include_removed=True)
         path = media_key(video).as_posix()
         folder = delivery_visibility_key(media_key(video))
-        removed = removed_deliveries()
+        state_file = delivery_state_file("delivery-removed.json", folder)
+        removed = read_delivery_state(state_file)
         if action == "delete":
             if path not in published_deliveries():
                 raise Conflict("请先标记已发布，再删除成片")
@@ -242,7 +344,7 @@ def change_delivery_visibility(data):
                 removed[folder] = {"path": path, "title": title, "removedAt": now()}
         else:
             removed.pop(folder, None)
-        write_json(STATE / "delivery-removed.json", removed)
+        write_json(state_file, removed)
     return {"path": path}
 
 def notebook_uri(path):
@@ -317,7 +419,9 @@ def library(view):
     found = {}
     removed = removed_notes() if view in {"topics", "scripts"} else {}
     removed_results = removed_deliveries() if view == "results" else {}
-    directories = [(root, resolve(root)) for root in VIEWS[view]]
+    selections = MEDIA_SELECTION
+    directories = [(root, resolve(root, selections)) for root in VIEWS[view]
+                   if root not in MEDIA_ALIASES or media_available(MEDIA_ALIASES[root], selections)]
     if view == "reviews":
         for key in REVIEW_FOLDERS:
             folder = review_directory(key)
@@ -344,7 +448,7 @@ def library(view):
             if root == EXPORTS:
                 dirs[:] = [d for d in dirs if d not in {"node_modules", "__pycache__", "返修资料"}]
                 if parent == directory:
-                    dirs[:] = [d for d in dirs if parent / d != HISTORY_DIR]
+                    dirs[:] = [d for d in dirs if d != HISTORY_KEY.name]
                 if len(parent.relative_to(directory).parts) > 1:
                     dirs.clear()
             for name in files:
@@ -353,11 +457,11 @@ def library(view):
                     continue
                 if root == ASSETS and path.suffix.lower() not in EDIT_VIDEOS | EDIT_IMAGES | EDIT_NOTES:
                     continue
-                if root == EXPORTS and media_key(path).as_posix() in removed_results:
+                if root == EXPORTS and media_key(path, selections).as_posix() in removed_results:
                     continue
                 if not name.startswith(".") and path.suffix.lower() in TYPES and path.resolve() == path and path != VAULT / RULE:
                     try:
-                        key = root / path.relative_to(directory) if root in REVIEW_FOLDERS else media_key(path)
+                        key = root / path.relative_to(directory) if root in REVIEW_FOLDERS else media_key(path, selections)
                         if key.as_posix() not in removed:
                             found[key.as_posix()] = item(path, history, key)
                     except FileNotFoundError:
@@ -731,35 +835,12 @@ def set_rule(data):
         write_json(STATE / "rules.json", rules)
     return {"rules": rules}
 
-def collection(values):
-    return values.values() if isinstance(values, dict) else values
-
 def project_bots():
-    matches = dict.fromkeys(ROLES)
-    if not CONFIG.dsh_enabled or BOT_STATE is None:
-        return None, matches
-    try:
-        raw = json.loads(BOT_STATE.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return None, matches
-    if not isinstance(raw, dict):
-        return None, matches
-    bots = list(collection(raw.get("bots", [])))
-    room = next((r for r in collection(raw.get("rooms", [])) if r.get("name") == CONFIG.dsh_room), None)
-    members = {(m if isinstance(m, str) else m.get("botId")) for m in room.get("members", [])} if room else set()
-    for role in ROLES:
-        matches[role] = next((b for b in bots if b.get("name") == role and b.get("id") in members), None)
+    _, room, _, _, matches, _ = bot_roles.directory(sys.modules[__name__])
     return room, matches
 
 def bot_info():
-    room, matches = project_bots()
-    members = {(m if isinstance(m, str) else m.get("botId")) for m in room.get("members", [])} if room else set()
-    roles = []
-    for role, bot in matches.items():
-        roles.append({"name": role, "connected": bool(bot and bot.get("workDir") and Path(bot["workDir"]).resolve() == VAULT),
-                      "inGroup": bool(bot and bot.get("id") in members), "path": (PROJECT / "岗位说明书" / ROLES[role]).as_posix()})
-    return {"enabled": CONFIG.dsh_enabled, "matched": any(r["connected"] for r in roles), "roles": roles,
-            "group": room.get("name") if room else None, "appAvailable": bool(CONFIG.dsh_enabled and DSH and DSH.is_file())}
+    return bot_roles.view(sys.modules[__name__])
 
 def task_dir(task_id):
     if not isinstance(task_id, str) or not re.fullmatch(r"WA-\d{8}-[0-9a-f]{8}", task_id):
@@ -795,14 +876,22 @@ def load_task(task_id):
                 raw["receiptSummary"] = job["message"]
     raw["uri"] = notebook_uri(folder / "任务.md")
     if edit := raw.get("editing"):
+        selected = raw.get("mediaDirectories", {})
         location = (EXPORTS if edit.get("mediaLibrary") else VIEWS["results"][0]) / f"{task_id}_{edit['deliveryName']}"
-        raw["editInputPaths"] = [str(resolve(path)) for path in raw["sources"]]
-        target = resolve(location / "成片.mp4")
+        raw["editInputPaths"] = [str(resolve(path, selected, verify_media=False)) for path in raw["sources"]]
+        target = resolve(location / "成片.mp4", selected, verify_media=False)
         raw["deliveryFolder"] = str(target.parent)
-        if target.is_file() and target.stat().st_size and delivery_visibility_key(media_key(target)) not in removed_deliveries():
-            raw["deliveryPath"] = media_key(target).as_posix()
+        active = not location.is_relative_to(EXPORTS) or media_location("deliveries", selected) == media_location("deliveries")
+        available = not location.is_relative_to(EXPORTS) or media_available("deliveries", selected)
+        raw["deliveryFolderAvailable"] = available and target.parent.is_dir() and target.parent.resolve() == target.parent
+        if raw["deliveryFolderAvailable"] and target.resolve() == target and target.is_file() and target.stat().st_size:
+            if active and (key := media_key(target, selected)) and delivery_visibility_key(key) not in removed_deliveries():
+                raw["deliveryPath"] = key.as_posix()
+            elif not active:
+                raw["archivedDelivery"] = True
+    raw["roleName"] = bot_roles.display_name(bot_roles.profile(sys.modules[__name__]), raw["role"])
     raw["instruction"] = (
-        f"请由{raw['role']}接手一人公司工作台任务 {task_id}。\n"
+        f"请由{raw['roleName']}接手一人公司工作台任务 {task_id}。\n"
         f"任务卡：{folder / '任务.md'}\n"
         f"先阅读任务卡、引用的资料以及同目录规则快照，按卡上的交付条件执行。"
         f"将真实交付和未完成项写入：{receipt}。"
@@ -832,13 +921,14 @@ def create_task(data, editing=None, *, role_job_kind=None):
     acceptance = str(data.get("acceptance", "")).strip()
     role = data.get("role")
     request_id = str(data.get("requestId", ""))
-    if not title or len(title) > 100 or not objective or len(objective) > 8000 or not acceptance or len(acceptance) > 3000 or role not in ROLES or not re.fullmatch(r"[0-9a-f-]{36}", request_id):
+    if not title or len(title) > 100 or not objective or len(objective) > 8000 or not acceptance or len(acceptance) > 3000 or not isinstance(role, str) or role not in ROLES or not re.fullmatch(r"[0-9a-f-]{36}", request_id):
         raise ValueError("请填写任务名称、负责人、目标和验收条件")
     sources = data.get("sources", [])
     if not isinstance(sources, list) or len(sources) > 20 or any(not isinstance(rel, str) for rel in sources):
         raise ValueError("资料清单格式有误")
-    resolved = [relative_file(rel) for rel in dict.fromkeys(sources)]
     with LOCK:
+        if editing or any(Path(rel).is_relative_to(MEDIA_SPACE) for rel in sources):
+            check_media_revision(data.get("mediaRevision"))
         template = {"title": title, "role": role, "objective": objective, "acceptance": acceptance, "sources": sources}
         if editing:
             template["editing"] = editing
@@ -847,6 +937,9 @@ def create_task(data, editing=None, *, role_job_kind=None):
                 if any(task[k] != v for k, v in template.items()):
                     raise Conflict("同一提交已登记，请新建任务")
                 return task
+        resolved = [relative_file(rel) for rel in dict.fromkeys(sources)]
+        if editing and not media_available("deliveries"):
+            raise ValueError("成片库暂不可用，请先连接磁盘或重新选择。")
         snapshots = []
         for rel in rule_config():
             rule_path = relative_file(rel)
@@ -859,6 +952,8 @@ def create_task(data, editing=None, *, role_job_kind=None):
         folder.mkdir(parents=True)
         joined_sources = "\n".join(f"- {p}" for p in resolved) or "- 按任务目标查阅 项目知识库；缺失请记录。"
         record = template | {"id": task_id, "created": now(), "requestId": request_id, "rules": [{"path": rel, "revision": rev} for rel, _, rev in snapshots]}
+        if editing or any(Path(rel).is_relative_to(MEDIA_SPACE) for rel in sources):
+            record["mediaDirectories"] = snapshot_media_directories()
         if role_job_kind:
             record["roleJobKind"] = role_job_kind
         delivery = ""
@@ -875,7 +970,7 @@ def create_task(data, editing=None, *, role_job_kind=None):
             section = "作品复盘" if role == "复盘顾问" else "直播复盘"
             delivery = f"\n本单如有复盘报告，归档到 {resolve(REVIEW_ROOT / section)}，回执写报告的实际路径。\n"
         atom(folder / "任务.md", (
-            f"# {title}\n\n编号：{task_id}\n\n负责人：{role}\n\n"
+            f"# {title}\n\n编号：{task_id}\n\n负责人：{bot_roles.display_name(bot_roles.profile(sys.modules[__name__]), role)}\n\n"
             f"按本文的岗位说明、工作台资料与指定交付目录执行。\n\n## 本次目标\n\n{objective}\n\n## 验收条件\n\n{acceptance}\n\n"
             f"## 查阅资料\n\n- {VAULT / PROJECT / '岗位说明书' / ROLES[role]}\n{joined_sources}\n\n"
             f"## 用本次规则快照接手\n\n- {folder / '规则快照.md'}\n"
@@ -907,9 +1002,12 @@ def change_task(data):
             record.pop("dispatchAttempt")
             if action == "dispatch_received":
                 record.update(handedAt=now(), handoffSource="人工核实已接收")
+                if record.get("dispatchRecipient"):
+                    record["recipient"] = record["dispatchRecipient"]
                 record.pop("manualRetry", None)
             else:
                 record["manualRetry"] = True
+            record.pop("dispatchRecipient", None)
         elif action in ("accept", "retry_receipt"):
             if not task["receipt"] or task["receiptRevision"] != data.get("revision"):
                 raise Conflict("回执已变化，请重新查看后验收")
@@ -952,36 +1050,52 @@ def dispatch_task(data, *, automatic=False):
             return task
         if task.get("editing") and dt.datetime.fromisoformat(task["editing"]["runAt"]) > dt.datetime.now(ZONE):
             raise Conflict("已预约凌晨 1 点，到时才发送")
-        if task.get("editing"):
-            for path in task["sources"]:
-                relative_file(path)
+        selected = task.get("mediaDirectories", {})
+        for path in task["sources"]:
+            if task.get("editing") or Path(path).is_relative_to(MEDIA_SPACE):
+                relative_file(path, selected)
+        if task.get("editing", {}).get("mediaLibrary") and not media_available("deliveries", selected):
+            raise ValueError("这条任务原先的成片文件夹暂不可用，请连接原磁盘后再交接。")
         if task.get("dispatchAttempt"):
             raise Conflict("上次交接尚未核对，请先查看该岗位对话，避免重复派单")
+        room, matches = project_bots()
+        bot = matches.get(task["role"])
+        if not room or not bot:
+            raise ValueError("未发送。请先在数字员工页同步工作群，并为这个岗位选择本项目成员。")
+        recipient = {"botId":bot_roles.identity(bot), "groupId":bot_roles.identity(room),
+                     "name":bot.get("name") or task["roleName"]}
         try:
             ready = bridge_request("/health")
         except (OSError, ValueError):
             ready = {}
-        if ready.get("app") != "student-handoff":
-            raise ValueError("DS Bot 交接服务尚未连通，任务已经保留。打开 DS Bot 只会切换到应用。")
+        if not isinstance(ready, dict) or ready.get("app") != "student-handoff" or ready.get("recipientProtocol") != 1:
+            raise ValueError("任务已保存，未派送。请核对 DS Bot 桥接是否运行，以及它是否已随工作台一并更新。")
         metadata = resolve(TASKS / task_id / "任务.json")
         record = json.loads(metadata.read_text(encoding="utf-8"))
         record["dispatchAttempt"] = uuid.uuid4().hex
+        record["dispatchRecipient"] = recipient
         write_json(metadata, record)
         try:
-            result = bridge_request("/dispatch", {"id": task_id}, timeout=45)
+            result = bridge_request("/dispatch", {"id": task_id, "attempt": record["dispatchAttempt"]}, timeout=45)
         except (OSError, ValueError):
             raise Conflict("发送结果待核对，请先查看对应岗位对话") from None
-        if result.get("accepted") is True and result.get("role") == task["role"]:
+        if (isinstance(result, dict) and result.get("accepted") is True and result.get("role") == task["role"]
+                and result.get("botId") == recipient["botId"] and result.get("groupId") == recipient["groupId"]):
             record.pop("dispatchAttempt")
+            record.pop("dispatchRecipient", None)
             record.pop("editDispatchError", None)
             record.pop("editRetryAt", None)
             record.pop("manualRetry", None)
             record["handedAt"] = now()
             record["handoffSource"] = "DS Bot 已接收"
+            record["recipient"] = recipient
             write_json(metadata, record)
             return load_task(task_id)
+        if not isinstance(result, dict) or result.get("accepted"):
+            raise Conflict("桥接未确认接收人，请先核对指定对话，再决定是否重试。")
         if not result.get("uncertain"):
             record.pop("dispatchAttempt")
+            record.pop("dispatchRecipient", None)
             write_json(metadata, record)
         raise Conflict(str(result.get("error") or "DS Bot 未确认收到"))
 
@@ -1016,10 +1130,15 @@ def upload_footage(stream, query, length):
         raise ValueError("请选择 MP4、MOV 视频或 JPG、PNG、WebP、HEIC、HEIF 图片")
     if not 24 <= length <= MAX_UPLOAD:
         raise ValueError("素材过小或单个文件超过 16 GB")
-    folder = resolve(ASSETS)
-    folder.mkdir(parents=True, exist_ok=True)
     label = safe_media_name(query.get("label", [Path(original).stem])[0], "原片")
-    target = resolve(ASSETS / (label + "-" + upload_id[:12] + ext))
+    key = ASSETS / (label + "-" + upload_id[:12] + ext)
+    with LOCK:
+        check_media_revision(query.get("mediaRevision", [None])[0])
+        selection = MEDIA_SELECTION.get("assets")
+        if not media_available("assets"):
+            raise ValueError("原素材库暂不可用，请连接原磁盘或重新选择。")
+        folder = resolve(ASSETS)
+        target = resolve(key)
     if shutil.disk_usage(folder).free < length + 512 * 1024**2:
         raise ValueError("电脑磁盘空间不足，原片未保存")
     head = stream.read(24)
@@ -1037,15 +1156,15 @@ def upload_footage(stream, query, length):
                 remaining -= len(chunk)
                 output.write(chunk)
         with LOCK:
-            if target.resolve() != target:
-                raise ValueError("原片保存位置已变化，请重新上传")
+            if selection != MEDIA_SELECTION.get("assets") or not media_available("assets") or target.resolve() != target:
+                raise Conflict("原片保存位置已变化，请刷新后重新上传。")
             if target.exists():
                 with target.open("rb") as saved, tmp.open("rb") as received:
                     if hashlib.file_digest(saved, "sha256").digest() != hashlib.file_digest(received, "sha256").digest():
                         raise Conflict("这个上传编号已有不同文件，请重新选取素材")
             else:
                 tmp.rename(target)
-        return item(target)
+            return item(target, rel=key)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -1065,6 +1184,12 @@ def edit_template_catalog():
     return options
 
 def create_edit_task(data):
+    with LOCK:
+        return create_edit_task_locked(data)
+
+
+def create_edit_task_locked(data):
+    check_media_revision(data.get("mediaRevision"))
     assets = data.get("assets")
     inserts = data.get("broll", [])
     if not isinstance(assets, list) or not assets or not isinstance(inserts, list) or len(assets) + len(inserts) > 12:
@@ -1103,7 +1228,7 @@ def create_edit_task(data):
     mode = data.get("timing")
     label, remarks = (str(data.get(key, "")).strip() for key in ("label", "remarks"))
     request_id = data.get("requestId")
-    if not template or mode not in {"now", "night"} or len(label) > 80 or len(remarks) > 2000:
+    if not template or mode not in {"now", "night", "manual"} or len(label) > 80 or len(remarks) > 2000:
         raise ValueError("请确认执行时间、剪辑模板和备注长度")
     if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9-]{36}", request_id):
         raise ValueError("任务编号无效，请重新打开表单")
@@ -1112,20 +1237,23 @@ def create_edit_task(data):
             if task.get("requestId") == request_id and task.get("editing"):
                 return task
             edit = task.get("editing")
-            if edit and not (task.get("cancelledAt") or task.get("receipt") or task.get("deliveryPath")) and set(assets) == set(
+            same_assets = media_location("assets", task.get("mediaDirectories", {})) == media_location("assets")
+            if edit and same_assets and not (task.get("cancelledAt") or task.get("receipt") or task.get("deliveryPath")) and set(assets) == set(
                 edit.get("primaryAssets") or [rel for rel in task["sources"] if Path(rel).suffix.lower() in EDIT_VIDEOS]
             ):
                 raise Conflict("这些原片已有剪辑任务，请到「协作任务」查看")
         clock = dt.datetime.now(ZONE).replace(microsecond=0)
         at = clock.replace(hour=1, minute=0, second=0)
-        due = clock if mode == "now" else at if clock < at else at + dt.timedelta(days=1)
+        due = clock if mode != "night" else at if clock < at else at + dt.timedelta(days=1)
         name = label or (script_note["title"] if script_note else originals[0].stem)
-        timing = "立刻剪辑" if mode == "now" else "凌晨 1 点剪辑"
+        timing = {"now":"立即派送", "night":"凌晨 1 点派送", "manual":"待手动交接"}[mode]
         title = ("剪辑 · " + name)[:100]
         editing = {"mediaLibrary": True, "name": name, "timing": timing, "runAt": due.isoformat(), "template": template["name"],
                    "templateGuide": str(resolve(template["guide"])) if template["guide"] else None,
                    "remarks": remarks, "deliveryName": safe_media_name(name, "剪辑成片"),
                    "script": script_note["title"] if script_note else None}
+        if mode == "manual":
+            editing["manualOnly"] = True
         editing["primaryAssets"] = [media_key(f).as_posix() for f in originals]
         editing["broll"] = [media_key(f).as_posix() for f in broll]
         editing["instructionsFile"] = media_key(note).as_posix() if note else None
@@ -1155,7 +1283,8 @@ def run_due_edit_tasks():
         EDIT_WAKE.clear()
         next_check = dt.datetime.now(ZONE) + dt.timedelta(seconds=30)
         for task in tasks():
-            if not task.get("editing") or task["status"] != "待交接" or task.get("dispatchAttempt") or task.get("manualRetry"):
+            if (not task.get("editing") or task["editing"].get("manualOnly") or task["status"] != "待交接"
+                    or task.get("dispatchAttempt") or task.get("manualRetry")):
                 continue
             eligible = max(dt.datetime.fromisoformat(task["editing"]["runAt"]),
                            dt.datetime.fromisoformat(task.get("editRetryAt") or task["created"]))
@@ -1286,20 +1415,29 @@ class Handler(BaseHTTPRequestHandler):
                         "object-src 'none'; frame-ancestors 'none'; base-uri 'none'"))
             elif url.path == "/api/session":
                 self.send_json({"csrf": TOKEN})
+            elif url.path == "/api/brand/logo":
+                self.send_data(branding.logo_bytes(branding.read(CONFIG.path).get("brandLogo", "")), "image/png")
             elif url.path == "/api/overview":
-                notes = {key: library(key) for key in VIEWS}
-                records = tasks()
+                brand = branding.public(branding.read(CONFIG.path))
+                with LOCK:
+                    notes = {key: library(key) for key in VIEWS}
+                    records = tasks()
+                    folders = media_folder_state()
+                    revision = media_revision()
+                    published = published_deliveries()
+                    removed = removed_deliveries()
                 reviews = workday.review_archive(sys.modules[__name__], notes["reviews"])
-                self.send_json({"csrf": TOKEN, "vault": VAULT.name, "projectDir": PROJECT.as_posix(), "displayName": CONFIG.name,
+                self.send_json({"csrf": TOKEN, "vault": VAULT.name, "projectDir": PROJECT.as_posix(), "displayName": brand["displayName"], "brand": brand,
                                 "personalMirror": CONFIG.personal is not None,
                                 "notes": notes, "workday":build_day(notes,records,reviews),
                                 "reviewArchive":reviews,
                                 "bots": bot_info(), "tasks": records, "rules": rule_config(), "now": now(),
                                 "editTemplates": edit_template_catalog(),
-                                "publishedDeliveries": published_deliveries(),
-                                "removedDeliveries": removed_deliveries(),
+                                "publishedDeliveries": published,
+                                "removedDeliveries": removed,
                                 "removedNotes": removed_notes(), "writingProposals":editorial.proposals(sys.modules[__name__]),
-                                "phoneFootageFolder": str(resolve(ASSETS)), "deliveryLibrary": str(resolve(EXPORTS)),
+                                "phoneFootageFolder": folders["assets"]["path"], "deliveryLibrary": folders["deliveries"]["path"],
+                                "mediaFolders": folders, "mediaRevision": revision,
                                 "obsidian": notebook_uri(resolve(PROJECT / "00-首页.md"))})
             elif url.path == "/api/tasks":
                 records = tasks()
@@ -1308,15 +1446,19 @@ class Handler(BaseHTTPRequestHandler):
                     for task in records:
                         if (task.get("editing") or {}).get("mediaLibrary"):
                             edit = task["editing"]
+                            selected = task.get("mediaDirectories", {})
                             # Installed DS bridges predate mixed uploads and forward the remarks verbatim.
                             if edit.get("primaryAssets"):
-                                task["editInputPaths"] = [str(resolve(k)) for k in edit["primaryAssets"]]
-                            extra = [f"插入素材 {i}：{resolve(k)}" for i, k in enumerate(edit.get("broll", []), 1)]
+                                task["editInputPaths"] = [str(resolve(k, selected, verify_media=False)) for k in edit["primaryAssets"]]
+                            extra = [f"插入素材 {i}：{resolve(k, selected, verify_media=False)}" for i, k in enumerate(edit.get("broll", []), 1)]
                             if edit.get("instructionsFile"):
-                                extra.append("本单剪辑说明：" + str(resolve(edit["instructionsFile"])))
+                                extra.append("本单剪辑说明：" + str(resolve(edit["instructionsFile"], selected, verify_media=False)))
                             if extra:
                                 edit["remarks"] = "\n".join(filter(None, [edit.get("remarks"), *extra]))
-                            task["sources"] = [os.path.relpath(resolve(k), VAULT) if Path(k).is_relative_to(ASSETS) else k for k in task["sources"]]
+                            for index, source in enumerate(task["sources"]):
+                                if Path(source).is_relative_to(ASSETS):
+                                    target = resolve(source, selected, verify_media=False)
+                                    task["sources"][index] = (os.path.relpath(target, VAULT) if target.drive == VAULT.drive else str(target))
                 self.send_json(records)
             elif url.path == "/api/workday":
                 if query.get("view") == ["writing-proposals"]:
@@ -1328,9 +1470,16 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/api/writing":
                 self.send_json(daily_writing.read(sys.modules[__name__],query.get("date",[now()[:10]])[0],query.get("draft",[None])[0]))
             elif url.path == "/api/media":
-                self.send_media(relative_file(query.get("path", [""])[0]))
+                requested = query.get("path", [""])[0]
+                with LOCK:
+                    if Path(requested).is_relative_to(MEDIA_SPACE):
+                        check_media_revision(query.get("mediaRevision", [None])[0])
+                    path = relative_file(requested)
+                self.send_media(path)
             elif url.path == "/api/deliveries/download":
-                path = delivery_video(query.get("path", [""])[0])
+                with LOCK:
+                    check_media_revision(query.get("mediaRevision", [None])[0])
+                    path = delivery_video(query.get("path", [""])[0])
                 title = query.get("title", [""])[0][:160]
                 name = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", title).strip(" .") or path.stem
                 self.send_media(path, name + path.suffix.lower())
@@ -1372,6 +1521,16 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict):
                 raise ValueError("请求格式有误")
+            if url.path in ("/api/editing/folders/pick", "/api/editing/folders/save", "/api/editing/folders/open"):
+                self.send_json(manage_media_folder(url.path.rsplit("/", 1)[-1], data))
+                return
+            if url.path == "/api/editing/open-task-folder":
+                task = load_task(data.get("id"))
+                if not task.get("deliveryFolderAvailable"):
+                    raise ValueError("这条剪辑任务的成片文件夹暂不可用。")
+                open_local(Path(task["deliveryFolder"]))
+                self.send_json({"opened": True})
+                return
             if url.path in ("/api/mobile/refresh", "/api/mobile/rotate", "/api/mobile/stop"):
                 if PHONE is None:
                     self.send_json({"error": "当前安装包缺少手机连接组件。"}, 503)
@@ -1383,7 +1542,7 @@ class Handler(BaseHTTPRequestHandler):
                 task_id = data.get("taskId")
                 target_role = load_task(task_id)["role"] if task_id is not None else None
                 bot = bot_info()
-                if target_role and not any(role["name"] == target_role and role["connected"] and role["inGroup"] for role in bot["roles"]):
+                if target_role and not any(role["id"] == target_role and role["connected"] and role["inGroup"] for role in bot["roles"]):
                     raise ValueError(f"未核对到工作群的「{target_role}」岗位，请先检查 DS Bot 设置")
                 if not CONFIG.dsh_enabled or not DSH or not DSH.is_file():
                     raise ValueError("此工作台尚未连接本机 DSH 桌面端。")
@@ -1391,6 +1550,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"opened": True, "group": bot["group"], "role": target_role})
                 return
             if self.path == "/api/open-delivery":
+                check_media_revision(data.get("mediaRevision"))
                 folder = delivery_video(data.get("path", "")).parent
                 if data.get("kind") == "project":
                     folder = next((child for child in sorted(folder.iterdir())
@@ -1401,11 +1561,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"opened": True})
                 return
             if self.path == "/api/open-file":
+                if Path(data.get("path", "")).is_relative_to(MEDIA_SPACE):
+                    check_media_revision(data.get("mediaRevision"))
                 path = relative_file(data.get("path", ""))
                 open_local(path)
                 self.send_json({"opened": True})
                 return
             actions = {"/api/writing-rule/adopt": lambda body: editorial.adopt(sys.modules[__name__],body), "/api/handbook": save_handbook,
+                       "/api/bots/sync": lambda body: bot_roles.sync(sys.modules[__name__], body),
+                       "/api/bots/update": lambda body: bot_roles.update(sys.modules[__name__], body),
+                       "/api/brand": lambda body: branding.save(CONFIG.path, body, LOCK, write_json, Conflict),
                        "/api/rule": save_rule, "/api/rules/enabled": set_rule, "/api/tasks": create_task,
                        "/api/tasks/update": change_task, "/api/tasks/dispatch": dispatch_task, "/api/capture": capture,
                        "/api/deliveries/published": mark_delivery_published,
@@ -1449,7 +1614,8 @@ def initialize():
     empty = not project.exists() or not any(project.iterdir())
     for paths in VIEWS.values():
         for directory in paths:
-            resolve(directory).mkdir(parents=True, exist_ok=True)
+            if MEDIA_ALIASES.get(directory) not in MEDIA_SELECTION:
+                resolve(directory).mkdir(parents=True, exist_ok=True)
     for directory in (TASKS, daily_writing.ROOT, EDIT_TEMPLATE_DIR):
         resolve(directory).mkdir(parents=True, exist_ok=True)
     if CONFIG.personal is not None:
