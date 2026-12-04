@@ -1,6 +1,8 @@
-# 用 DS Bot 搭建、修改和更新一人公司工作台
+# 用 DS Bot 接入、修改和更新自媒体工作台
 
-适用于「不白自媒体工作台（OPC）」Windows x64 学员版。先跟着前两节设置，再把对应指令复制到大肥鱼的私聊。你添加的栏目和修改的页面都在自己电脑的这份工作台上。
+适用于「自媒体工作台」Windows x64 学员版。这套工作台用于 DS Bot「一人公司 3.0」。你可以先打开示例熟悉界面。要让它按自己的风格写稿、按自己的要求剪辑，先在 DS Bot 搭好一人公司 1.0 和 2.0，再把 2.0 已经在用的 Obsidian 知识库、项目和数字岗位接进来。[查看 1.0、2.0 和 3.0 的关系](../README.md#从一人公司-1020-到-30)
+
+先跟着前两节设置，再把对应指令复制到大肥鱼的私聊。你添加的栏目和修改的页面都在自己电脑的这份工作台上。
 
 [下载 Windows 学员离线包](https://github.com/wangkaixin0828-cmyk/bubai-media-workbench-opc/releases/download/v0.1.0-beta.1/student-workbench-windows-x64.zip) · [查看接入 Skill](../skills/workbench-connect/SKILL.md) · [单独下载 Skill](https://github.com/wangkaixin0828-cmyk/bubai-media-workbench-opc/releases/download/v0.1.0-beta.1/workbench-connect.zip)
 
@@ -26,7 +28,7 @@
 
 离线包已经带了接入 Skill。解压后找到 `skills/workbench-connect/`，让 DS Bot 读取里面的 `SKILL.md` 和随附脚本。想让 AI 先了解项目，可以发 GitHub 链接。让它实际配置或改造时，要在本机给它打开工作台文件夹的权限。
 
-### 接入一人公司 2.0 和 Obsidian
+### 把 3.0 自媒体工作台接到一人公司 2.0
 
 > 我的工作台程序目录是【本机完整路径】，业务 Obsidian 库是【库根目录】，一人公司项目在库内的【项目子目录】。请先读取安装包内的 `skills/workbench-connect/SKILL.md`、`docs/2.0接入.md`，确认上面这些路径和当前启动使用的 `workbench.json`。按说明先预览对应关系，再保存本机配置。用一条测试知识卡验证工作台能读取，用一条测试随写验证 Obsidian 能看到回写。遇到现有目录名称不同，先用测试副本验证。请告诉我需要在哪一步重启、实际测试了什么。
 
@@ -65,6 +67,8 @@
 - **手机扫码打不开**。让电脑保持运行，手机连与电脑互通的 Wi-Fi，回电脑重新点「开启或刷新手机访问」。重启电脑或换 Wi-Fi 后，也可以从这里重新获取配对链接。
 
 ## 联系不白
+
+如果你想用 Codex 搭建自媒体工作台，或者用 Codex 搭建自己的一人公司并联通工作台，欢迎联系我。
 
 微信名 **不白学 Ai**，微信号 **BubaixueAI**。可扫码或搜索微信号。**添加微信时，请备注「工作台」。**
 
