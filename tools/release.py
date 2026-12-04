@@ -10,6 +10,7 @@ RUNTIME_SHA = "ba6bd811c4eedb19195cf275770ef127e893d63701e24152606e2cb76f6d876a"
 FOLDERS = ("core", "mobile", "adapters", "docs", "skills", "integration", "tools")
 ROOT_FILES = ("README.md", "LICENSE", ".gitignore", "start.py", "Start.cmd")
 TEXT_TYPES = {".py", ".md", ".js", ".css", ".json", ".html", ".yml", ".txt", ".mjs", ".yaml"}
+PUBLIC_IMAGES = {Path("docs/images/wechat-bubaixueai.jpg")}
 
 
 def project_files():
@@ -21,7 +22,7 @@ def project_files():
             relative = p.relative_to(ROOT)
             if p.is_symlink() or any(part.startswith(".") or part == "__pycache__" for part in relative.parts):
                 continue
-            if p.suffix not in TEXT_TYPES or p.name == "workbench.json":
+            if (p.suffix not in TEXT_TYPES and relative not in PUBLIC_IMAGES) or p.name == "workbench.json":
                 raise ValueError(f"意外的发布文件，请先检查 {relative}")
             paths.append(p)
     return paths
