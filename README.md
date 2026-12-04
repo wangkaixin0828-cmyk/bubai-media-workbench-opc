@@ -1,6 +1,8 @@
-# 一人公司工作台 · 学员版
+# 不白自媒体工作台（OPC）
 
 在自己的 Windows 电脑上管理每日随写、选题、文案、拍摄剪辑、复盘和岗位任务。桌面用浏览器打开。手机与电脑接入同一可互访局域网后，可以扫码配对、上传原片、读取资料。电脑可连接网线，手机可使用 Wi-Fi。
+
+[下载 Windows 学员离线包](../../releases) · [学员教程和可复制的 DS Bot 指令](docs/学员教程-用DS-Bot搭建和更新.md)
 
 ## 第一次打开
 
@@ -38,3 +40,7 @@
 从源码制作离线包时，取得 Python 官方的 Windows x64 嵌入包 `python-3.14.5-embed-amd64.zip`，运行 `python tools/release.py --runtime "嵌入包路径" --out "发布目录"`。构建程序会比对官方 SHA-256，再分别生成源码包和自带运行时的离线包。[Python 3.14.5 官方下载](https://www.python.org/downloads/release/python-3145/)
 
 本项目源码采用 MIT 许可证。Python 和二维码组件沿用各自许可证，分别见离线包的 `runtime/LICENSE.txt` 与 `mobile/vendor/LICENSE-qrcodegen.txt`。公开仓库只应存放程序和示例，学员的业务资料、配置、岗位凭证和手机配对码保存在个人电脑上。
+
+## 联系不白
+
+有使用问题，可以在微信搜索 **BubaixueAI** 联系我。发消息时附上所用工作台版本，以及出问题的页面或步骤，方便一起排查。
