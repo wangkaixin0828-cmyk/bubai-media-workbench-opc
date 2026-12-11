@@ -97,8 +97,9 @@ def command_line():
     parser = argparse.ArgumentParser(description='启动一人公司工作台')
     parser.add_argument('--config', required=True, help='本机 JSON 配置文件')
     parser.add_argument('--init-only', action='store_true', help='初始化本地工作区后退出')
+    parser.add_argument('--dsh-hosted', action='store_true', help='通过 DSH Desktop 认证界面访问')
     args = parser.parse_args()
     try:
-        return load_workspace(args.config), args.init_only
+        return load_workspace(args.config), args.init_only, args.dsh_hosted
     except (OSError, ValueError) as error:
         parser.exit(2, f'无法读取工作台配置：{error}\n')

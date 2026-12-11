@@ -17,6 +17,7 @@ import daily_writing
 import branding
 import media_directories
 import review_edits
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
@@ -25,7 +26,12 @@ from urllib.request import Request, urlopen
 from settings import command_line
 
 APP = Path(__file__).resolve().parent
-CONFIG, INIT_ONLY = command_line()
+CONFIG, INIT_ONLY, DSH_HOSTED = command_line()
+PROXY_KEY = os.environ.pop("BUBAI_WORKBENCH_PROXY_KEY", "") if DSH_HOSTED else ""
+if DSH_HOSTED and not re.fullmatch(r"[0-9a-f]{64}", PROXY_KEY):
+    sys.exit("DSH 工作台认证配置无效。")
+if DSH_HOSTED:
+    CONFIG = replace(CONFIG, dsh_enabled=False, dsh_state=None, dsh_app=None)
 VAULT = CONFIG.vault
 STATE = CONFIG.state
 BOT_STATE = CONFIG.dsh_state
@@ -1329,9 +1335,11 @@ def open_local(path):
 class Handler(BaseHTTPRequestHandler):
     def send_data(self, data, content_type, status=200, csp=None):
         self.send_response(status)
+        embedded_home = DSH_HOSTED and self.path.split("?", 1)[0] == "/" and status == 200
+        frame_source = "'self'" if embedded_home else "'none'"
         for key, value in {"Content-Type": content_type, "Content-Length": str(len(data)), "Cache-Control": "no-store",
-                           "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
-                           "Content-Security-Policy": csp or "default-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'"}.items():
+                           "X-Content-Type-Options": "nosniff", "X-Frame-Options": "SAMEORIGIN" if embedded_home else "DENY",
+                           "Content-Security-Policy": csp or f"default-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors {frame_source}; object-src 'none'"}.items():
             self.send_header(key, value)
         self.end_headers()
         self.wfile.write(data)
@@ -1387,7 +1395,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_data(json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", status)
 
     def allowed(self):
-        return self.headers.get("Host") in {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+        if self.headers.get("Host") not in {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}:
+            return False
+        supplied_key = self.headers.get("X-Bubai-Workbench-Proxy-Key", "")
+        return not DSH_HOSTED or secrets.compare_digest(supplied_key.encode("latin-1"), PROXY_KEY.encode("ascii"))
 
     def do_GET(self):
         if not self.allowed():
@@ -1399,11 +1410,16 @@ class Handler(BaseHTTPRequestHandler):
             if url.path in {"/", "/app.js", "/styles.css"}:
                 file, mime = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
                               "/styles.css": ("styles.css", "text/css")}[url.path]
-                self.send_data((APP / "static" / file).read_bytes(), mime + "; charset=utf-8")
+                data = (APP / "static" / file).read_bytes()
+                if DSH_HOSTED and url.path == "/":
+                    data = data.replace(b'<html lang="zh-CN">', b'<html lang="zh-CN" data-workbench-host="dsh">', 1)
+                self.send_data(data, mime + "; charset=utf-8")
             elif url.path == "/health":
                 self.send_json({"app": "student-workbench", "vault": VAULT.name, "configId": CONFIG_ID})
             elif url.path in ("/phone", "/phone.js", "/api/mobile/status"):
-                if PHONE is None:
+                if DSH_HOSTED:
+                    self.send_json({"error": "DSH 内嵌工作台不提供手机连接。"}, 404)
+                elif PHONE is None:
                     self.send_json({"error": "当前安装包缺少手机连接组件。"}, 503)
                 elif url.path == "/api/mobile/status":
                     self.send_json(PHONE.status())
@@ -1532,11 +1548,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"opened": True})
                 return
             if url.path in ("/api/mobile/refresh", "/api/mobile/rotate", "/api/mobile/stop"):
-                if PHONE is None:
-                    self.send_json({"error": "当前安装包缺少手机连接组件。"}, 503)
+                if DSH_HOSTED:
+                    self.send_json({"error": "DSH 内嵌工作台不提供手机连接。"}, 404)
+                elif PHONE is None:
+                    self.send_json({"error": "DSH 内嵌工作台不提供手机连接。"}, 404)
                 else:
                     command = {"refresh": PHONE.refresh, "rotate": PHONE.rotate, "stop": PHONE.stop}[url.path.rsplit('/', 1)[-1]]
                     self.send_json(command())
+                return
+            if DSH_HOSTED and url.path == "/api/bots/sync":
+                self.send_json({"error": "请从协作任务复制任务指令，交给对应岗位。"}, 404)
                 return
             if self.path == "/api/open-bot":
                 task_id = data.get("taskId")
@@ -1660,22 +1681,34 @@ def nightly_worker():
             print("晚报暂未归档", error, file=sys.stderr, flush=True)
         time.sleep(15)
 
+def wait_for_host(server):
+    while sys.stdin.buffer.read(1):
+        pass
+    server.shutdown()
+
+
 if __name__ == "__main__":
     initialize()
     if INIT_ONLY:
         sys.exit(0)
-    sys.path.insert(0, str(APP.parent))
-    from mobile import MobileAccess, render_html, settings_js
+    if not DSH_HOSTED:
+        sys.path.insert(0, str(APP.parent))
+        from mobile import MobileAccess, render_html, settings_js
 
-    with ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server:
-        PHONE = MobileAccess(STATE, PORT, port=CONFIG.phone_port)
+    with ThreadingHTTPServer(("127.0.0.1", 0 if DSH_HOSTED else PORT), Handler) as server:
+        PORT = server.server_port
+        if not DSH_HOSTED:
+            PHONE = MobileAccess(STATE, PORT, port=CONFIG.phone_port)
+        else:
+            threading.Thread(target=wait_for_host, args=(server,), name="DSH 宿主连接", daemon=True).start()
         if CONFIG.dsh_enabled:
             threading.Thread(target=run_due_edit_tasks, name="剪辑任务队列", daemon=True).start()
             threading.Thread(target=role_jobs.worker, args=(sys.modules[__name__],), name="DS岗位派送", daemon=True).start()
             threading.Thread(target=workday.receipt_worker, args=(sys.modules[__name__],), name="岗位回执后台核对", daemon=True).start()
         threading.Thread(target=nightly_worker, name="工作汇报", daemon=True).start()
-        print(f"{CONFIG.name} · http://127.0.0.1:{PORT}", flush=True)
+        print(f"BUBAI_WORKBENCH_PORT={PORT}" if DSH_HOSTED else f"{CONFIG.name} · http://127.0.0.1:{PORT}", flush=True)
         try:
             server.serve_forever()
         finally:
-            PHONE.close()
+            if PHONE is not None:
+                PHONE.close()

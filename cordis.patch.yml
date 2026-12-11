@@ -1,0 +1,5 @@
+- insert:
+    - id: bubai-media-workbench
+      name: dsh-bubai-media-workbench
+      config:
+        root: !!js dshHomePath('bubai-media-workbench')

@@ -1,6 +1,8 @@
 .state/
 workbench.json
 runtime/
+runtime-dsh/
+node_modules/
 __pycache__/
 *.pyc
 *.key

@@ -1,0 +1,47 @@
+{
+  "name": "dsh-bubai-media-workbench",
+  "version": "0.1.0",
+  "description": "不白自媒体工作台，在 DeepSeek Harness Desktop 里管理选题、文案、任务、成片和复盘。",
+  "license": "MIT",
+  "author": "不白",
+  "type": "module",
+  "main": "./dsh/host.js",
+  "exports": {
+    ".": "./dsh/host.js",
+    "./client": "./dsh/client.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "dsh/",
+    "core/",
+    "runtime-dsh/win32-x64/"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wangkaixin0828-cmyk/bubai-media-workbench-opc.git"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "dsh-desktop-workbenches",
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
+    }
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "3.18.4"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "workbench",
+    "content-creation"
+  ]
+}

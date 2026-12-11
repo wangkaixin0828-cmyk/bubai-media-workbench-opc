@@ -7,7 +7,9 @@ const sections = {
 const libraryKeys = ["inbox", "topics", "scripts", "results", "reviews"];
 const workspace = document.querySelector("#workspace");
 const dialog = document.querySelector("#dialog");
-const phoneMode = !["127.0.0.1", "localhost"].includes(location.hostname);
+const dshHosted = document.documentElement.dataset.workbenchHost === "dsh";
+const phoneMode = !dshHosted && !["127.0.0.1", "localhost"].includes(location.hostname);
+const workbenchURL = (path = "") => new URL(path.replace(/^\//, ""), new URL("./", location.href)).href;
 let state;
 let selection;
 let previewRequest = 0;
@@ -78,7 +80,7 @@ async function copyText(text) {
   }
 }
 async function renewSession() {
-  const response = await fetch("/api/session", {cache:"no-store"});
+  const response = await fetch(workbenchURL("/api/session"), {cache:"no-store"});
   const result = await response.json();
   if (!response.ok || !result.csrf) throw new Error(result.error || "工作台会话无法更新，请重新打开页面。");
   state.csrf = result.csrf;
@@ -88,7 +90,7 @@ async function api(path, body, mayRenew = true) {
     method: "POST", headers: {"Content-Type": "application/json", "X-Workbench-Token": state.csrf},
     body: JSON.stringify(body),
   };
-  const response = await fetch(path, options);
+  const response = await fetch(workbenchURL(path), options);
   const result = await response.json();
   if (body !== undefined && mayRenew && response.status === 403 && result.code === "expired_session") {
     await renewSession();
@@ -324,7 +326,7 @@ function home() {
 const manuscriptRoot = () => state.projectDir + "/稿件/";
 const posterTypes = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 const videoTypes = new Set([".mp4", ".mov"]);
-const mediaURL = note => "/api/media?" + new URLSearchParams({path:note.path, mediaRevision:state.mediaRevision});
+const mediaURL = note => workbenchURL("/api/media?" + new URLSearchParams({path:note.path, mediaRevision:state.mediaRevision}));
 
 function beijingDate(daysBack = 0) {
   return new Date(Date.now() + (8 - 24 * daysBack) * 3600000).toISOString().slice(0, 10);
@@ -368,7 +370,7 @@ function reviewMaterial(group, kind) {
   };
 }
 function reviewURL(date, kind) {
-  const url = new URL(location.origin);
+  const url = new URL(workbenchURL());
   url.searchParams.set("date",date);
   url.searchParams.set("type",kind);
   url.hash = "reviews";
@@ -433,7 +435,8 @@ function reviewView() {
         notes.length ? element("div",{class:"review-files"}, ...notes.map((note,i) => {
           const title = note.name.replace(/^20\d{2}-\d{2}-\d{2}_(?:BB-T\d+_)?/, "").replace(/^\d\d_/, "");
           const style = i===0 && !cover ? "primary" : "ghost";
-          return note.type === ".html" ? element("a",{class:"button "+style,href:"/api/note?view=report&path="+encodeURIComponent(note.path)},
+          return note.type === ".html" ? element("a",{class:"button "+style,href:workbenchURL("/api/note?view=report&path=" + encodeURIComponent(note.path)),
+            target:dshHosted ? "_blank" : null, rel:dshHosted ? "noopener" : null},
             title) : button(title, () => openNoteDialog(note.path), style);
         })) : null));
     pane.scrollTop = 0;
@@ -791,7 +794,7 @@ function notePreview(note) {
   if (note.text !== undefined) return formatText(note.text);
   if (note.media) {
     const type = note.media.split("/")[0];
-    const source = "/api/media?path=" + encodeURIComponent(note.path);
+    const source = workbenchURL("/api/media?path=" + encodeURIComponent(note.path));
     return type === "image"
       ? element("img", {class:"media-preview",src:source,alt:note.name})
       : element(type, {class:"media-preview",src:source,controls:"",preload:"metadata"});
@@ -978,7 +981,7 @@ function deliveredVideos() {
 }
 function videoDialog(video, title) {
   const download = phoneMode ? element("a", {class:"button primary download-video", download:title + video.type,
-    href:"/api/deliveries/download?" + new URLSearchParams({path:video.path, title, mediaRevision:state.mediaRevision})}, "下载原视频") : null;
+    href:workbenchURL("/api/deliveries/download?" + new URLSearchParams({path:video.path, title, mediaRevision:state.mediaRevision}))}, "下载原视频") : null;
   openDialog(element("div", {class:"panel-body"}, heading(title, download, button("关闭", closeDialog)),
     element("video", {class:"media-preview", src:mediaURL(video), controls:"", playsinline:"", preload:"metadata"})));
 }
@@ -1139,7 +1142,7 @@ function taskClock(iso) {
 function sendFootage(file, id, label, mediaRevision, progress, mayRenew = true) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/editing/upload?" + new URLSearchParams({id, name:file.name, label, intent:"store", mediaRevision}));
+    xhr.open("POST", workbenchURL("/api/editing/upload?" + new URLSearchParams({id, name:file.name, label, intent:"store", mediaRevision})));
     xhr.setRequestHeader("X-Workbench-Token", state.csrf);
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
     xhr.responseType = "json";
@@ -1328,16 +1331,18 @@ async function openBot() {
 function botView() {
   const bot = state.bots;
   return [
-    heading("数字员工", desktopButton("从 DS Bot 同步", () => syncEmployees(), "primary"),
-      bot.groupChoices.length > 1 ? desktopButton("选择工作群", () => chooseEmployeeGroup(bot)) : null,
-      bot.appAvailable ? desktopButton("打开 DS Bot", openBot) : null),
+    heading("数字员工", dshHosted ? null : desktopButton("从 DS Bot 同步", () => syncEmployees(), "primary"),
+      !dshHosted && bot.groupChoices.length > 1 ? desktopButton("选择工作群", () => chooseEmployeeGroup(bot)) : null,
+      !dshHosted && bot.appAvailable ? desktopButton("打开 DS Bot", openBot) : null),
     panel(bot.group || (bot.enabled ? "工作群待连接" : "手动交接"), element("div",{class:"panel-body hint"},
-      bot.group ? `已匹配 ${bot.roles.filter(role => role.connected).length} / ${bot.roles.length} 个岗位。` : bot.issue,
-      bot.enabled ? "" : " 派送未启用。同步名单后仍可手动交接。")),
+      dshHosted ? "在协作任务里复制任务指令，交给对应岗位。"
+        : bot.group ? `已匹配 ${bot.roles.filter(role => role.connected).length} / ${bot.roles.length} 个岗位。` : bot.issue,
+      dshHosted || bot.enabled ? "" : " 派送未启用。同步名单后仍可手动交接。")),
     element("div",{class:"role-grid section-gap"},...bot.roles.map(role => element("article",{class:"panel role"},
-      element("h2",{},role.name), element("p",{class:"muted"},role.connected ? `DS Bot · ${role.botName}` : `${role.id} · 待绑定 DS Bot`),
-      element("div",{class:"actions"},badge(role.inGroup ? "群与知识库已核对" : "待绑定",role.inGroup ? "good" : "warn"),
-        button("岗位说明",() => openHandbook(role)), desktopButton("编辑名称和绑定", () => editEmployee(role))),
+      element("h2",{},role.name), element("p",{class:"muted"},dshHosted ? role.id : role.connected ? `DS Bot · ${role.botName}` : `${role.id} · 待绑定 DS Bot`),
+      element("div",{class:"actions"},dshHosted ? null : badge(role.inGroup ? "群与知识库已核对" : "待绑定",role.inGroup ? "good" : "warn"),
+        button("岗位说明",() => openHandbook(role)),
+        dshHosted ? null : desktopButton("编辑名称和绑定", () => editEmployee(role))),
       desktopButton("新建岗位任务",()=>role.id === "剪辑专员" ? openFootageForm() : openTaskForm({role:role.id}),"ghost")))),
   ];
 }
@@ -1396,7 +1401,7 @@ function editEmployee(role) {
   openDialog(form);
 }
 function dispatchText(task) {
-  return task.instruction + "\n工作台入口：" + location.origin + "/#tasks";
+  return task.instruction + "\n工作台入口：" + workbenchURL("#tasks");
 }
 async function startHandoff(task, control) {
   if (control) control.disabled = true;
@@ -1744,6 +1749,7 @@ document.addEventListener("visibilitychange",refreshProposals);
 document.querySelector("#refresh").addEventListener("click",()=>location.reload());
 document.querySelector("#open-bot").addEventListener("click",openBot);
 document.querySelector("#new-task").addEventListener("click",()=>state && openTaskForm());
+if (dshHosted) document.querySelector("#phone-settings").hidden = true;
 if (phoneMode) {
   ["#new-task", "#open-bot", "#obsidian", "#phone-settings"].forEach(id => { document.querySelector(id).hidden = true; });
   if (location.hash.startsWith("#code=") || new URLSearchParams(location.search).has("connected")) {
