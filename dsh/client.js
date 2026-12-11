@@ -50,7 +50,7 @@ window.__ModuleLoader__.load({
         React.useEffect(() => { void refresh() }, [refresh])
 
         async function choose() {
-          setView('choosing')
+          setView('picking')
           setError('')
           try {
             const folder = await pickDirectory()
@@ -58,6 +58,7 @@ window.__ModuleLoader__.load({
               setView('empty')
               return
             }
+            setView('initializing')
             await setup({
               method: 'POST',
               headers: { 'Content-Type': 'application/json', 'X-Bubai-Setup': '1' },
@@ -84,15 +85,16 @@ window.__ModuleLoader__.load({
             view === 'loading' && h('p', { role: 'status', style: { margin: 0 } }, '正在打开工作台…'),
             error && h('p', { role: 'alert', style: { margin: 0 } }, error),
             view === 'unavailable' && h('button', { type: 'button', style: primary, onClick: refresh }, '重新连接'),
-            (view === 'empty' || view === 'choosing') && h(React.Fragment, null,
+            ['empty', 'picking', 'initializing'].includes(view) && h(React.Fragment, null,
               h('p', { style: { margin: 0 } }, '选择资料文件夹后，就可以管理选题、稿件、剪辑任务、成片和复盘。工作台会在所选位置保存资料。'),
               h('label', { style: { display: 'flex', alignItems: 'center', gap: '8px' } },
                 h('input', {
-                  type: 'checkbox', checked: seedDemo, disabled: view === 'choosing',
+                  type: 'checkbox', checked: seedDemo, disabled: view !== 'empty',
                   onChange: event => setSeedDemo(event.target.checked),
                 }), '载入演示资料'),
-              h('button', { type: 'button', style: primary, disabled: view === 'choosing', onClick: choose },
-                view === 'choosing' ? '正在设置资料位置…' : '选择资料文件夹'))))
+              h('button', { type: 'button', style: primary, disabled: view !== 'empty', onClick: choose }, '选择资料文件夹'),
+              view === 'picking' && h('p', { role: 'status', style: { margin: 0 } }, '请在系统窗口选择资料文件夹。'),
+              view === 'initializing' && h('p', { role: 'status', style: { margin: 0 } }, '正在设置资料位置…'))))
       }
     }
 

@@ -14,6 +14,7 @@ import time
 import workday
 import editorial
 import daily_writing
+import editing_templates
 import branding
 import media_directories
 import review_edits
@@ -68,10 +69,8 @@ REVIEW_FOLDERS = {
 }
 MAX_UPLOAD = 16 * 1024**3
 EDIT_TEMPLATE_DIR = PROJECT / "运营规范/剪辑模板目录"
-# Keep existing form values valid for pages opened before catalog-based selection.
-LEGACY_TEMPLATE_KEYS = {"01-下半屏画板":"board", "02-分镜动效":"motion", "03-真人口播＋截图":"talk", "04-横屏录屏课":"screen"}
 EDIT_COVER_RULE = ("从本条原视频选一帧做封面。口播比较几帧，选睁眼、清晰自然、最好带笑的一帧，避开闭眼和说话变形；"
-                   "可轻微美颜和调光，按本期风格配字。竖片 3:4（1080 × 1440），横片 4:3（1440 × 1080），每个版本一张。")
+                   "可轻微美颜和调光，按本期风格配字。横屏和竖屏视频每个版本都交一张 3:4 竖封面（1080 × 1440）。")
 EDIT_VIDEOS = {".mp4", ".mov"}
 EDIT_IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"}
 EDIT_NOTES = {".md", ".txt"}
@@ -1175,19 +1174,7 @@ def upload_footage(stream, query, length):
         tmp.unlink(missing_ok=True)
 
 def edit_template_catalog():
-    options = [{"key": "auto", "label": "由剪辑专员按内容选择", "name": "由剪辑专员按内容选择", "guide": None, "image": None}]
-    directory = resolve(EDIT_TEMPLATE_DIR)
-    for note in sorted(directory.glob("[0-9][0-9]-*.md")):
-        number, _, name = note.stem.partition("-")
-        if not name.strip() or not note.is_file() or note.resolve() != note:
-            continue
-        guide = EDIT_TEMPLATE_DIR / note.name
-        preview = note.with_suffix(".jpg")
-        label = "5号科技贴纸风" if note.stem == "05-科技贴纸风" else f"{number} {name}"
-        options.append({"key": LEGACY_TEMPLATE_KEYS.get(note.stem, note.stem), "label": label, "name": label if number == "05" and name == "科技贴纸风" else name,
-                        "guide": guide.as_posix(), "image": guide.with_suffix(".jpg").as_posix()
-                        if preview.is_file() and preview.resolve() == preview else None})
-    return options
+    return editing_templates.catalog(resolve(EDIT_TEMPLATE_DIR), EDIT_TEMPLATE_DIR)
 
 def create_edit_task(data):
     with LOCK:
@@ -1271,6 +1258,9 @@ def create_edit_task_locked(data):
                  "原片已在本机，直接从任务卡路径读取。保留原音和原速，按当期用户要求及剪辑岗位现行规则执行。")
         if editing["templateGuide"]:
             facts += "\n已授权读取这份模板说明：" + editing["templateGuide"]
+        elif template.get("number"):
+            facts += (f"\n本单指定 Bubai-videocut 的 {template['number']} 号「{template['name']}」。"
+                      "先读取本机或公司项目中已安装的 Bubai-videocut SKILL.md；找不到时回报，等本人决定。")
         facts += "\n本单主视频（依次）：\n" + "\n".join(f"- {f}" for f in originals)
         if broll:
             facts += "\n本单插入素材（按本人选择的顺序，对应备注中的编号）：\n" + "\n".join(f"{i}. {f}" for i, f in enumerate(broll, 1))
@@ -1407,7 +1397,10 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         query = parse_qs(url.query)
         try:
-            if url.path in {"/", "/app.js", "/styles.css"}:
+            preview = editing_templates.preview_name(url.path)
+            if preview:
+                self.send_media(APP / "static" / "editing-previews" / preview)
+            elif url.path in {"/", "/app.js", "/styles.css"}:
                 file, mime = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
                               "/styles.css": ("styles.css", "text/css")}[url.path]
                 data = (APP / "static" / file).read_bytes()
@@ -1656,8 +1649,6 @@ def initialize():
         create_template(resolve(VIEWS["scripts"][0] / "01-未拍摄/示例-一段口播.md"),
                         "# 示例｜一段口播\n\n## 口播正文\n\n先选一件真实做过的事，记下第一次卡在哪一步。\n")
         create_template(resolve(INBOX / "示例-灵感收集.md"), "# 示例｜一条灵感\n\n可在该目录放入自己的资料和笔记。\n")
-        create_template(resolve(EDIT_TEMPLATE_DIR / "01-基础口播.md"),
-                        "# 基础口播\n\n保留原声，检查字幕与画面，记录成片和修改项。\n")
 
 def build_day(notes=None, records=None, reviews=None):
     module = sys.modules[__name__]

@@ -1,5 +1,6 @@
 import Schema from '@deepseek-ai/schemastery'
 import { request } from 'node:http'
+import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createSidecar, supportedPlatform } from './sidecar.js'
 import { rememberWorkspace, restoreWorkspace, selectWorkspace } from './workspace.js'
@@ -11,6 +12,8 @@ export const Config = Schema.object({ root: Schema.string().required() })
 export const basePath = '/bubai-media-workbench'
 const setupPath = basePath + '/_setup'
 const loopback = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+const maxJsonBytes = 4_000_000
+const maxUploadBytes = 16 * 1024 ** 3
 const responseHeaders = [
   'accept-ranges', 'cache-control', 'content-disposition', 'content-length', 'content-range',
   'content-security-policy', 'content-type', 'referrer-policy', 'x-content-type-options', 'x-frame-options',
@@ -41,32 +44,68 @@ function trusted(ctx, req, peer) {
     }) === undefined
 }
 
-async function setupInput(req) {
-  if (req.headers['x-bubai-setup'] !== '1'
-    || !/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) {
-    return null
-  }
+const isJson = req => /^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')
+
+async function readBody(req, limit) {
   const chunks = []
   let bytes = 0
   for await (const part of req) {
     bytes += part.length
-    if (bytes > 16_384) return null
+    if (bytes > limit) return null
     chunks.push(part)
   }
+  return Buffer.concat(chunks)
+}
+
+async function setupInput(req) {
+  if (req.headers['x-bubai-setup'] !== '1' || !isJson(req)) return null
+  const body = await readBody(req, 16_384)
+  if (!body?.length) return null
   try {
-    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-    return typeof body?.folder === 'string' && typeof body?.seedDemo === 'boolean' ? body : null
+    const data = JSON.parse(body.toString('utf8'))
+    return typeof data?.folder === 'string' && typeof data?.seedDemo === 'boolean' ? data : null
   } catch {
     return null
   }
 }
 
-function proxy(req, res, target, { port, key }) {
+function uploadBody(expected) {
+  let received = 0
+  return new Transform({
+    transform(chunk, encoding, done) {
+      received += chunk.length
+      if (received > expected) return done(new Error('上传的素材与声明大小不符。'))
+      done(null, chunk)
+    },
+    flush(done) {
+      done(received === expected ? null : new Error('上传的素材不完整。'))
+    },
+  })
+}
+
+async function proxy(req, res, target, { port, key }) {
   const origin = `http://127.0.0.1:${port}`
   const headers = { 'X-Bubai-Workbench-Proxy-Key': key }
   if (req.method === 'POST') headers.Origin = origin
   for (const name of ['content-type', 'content-length', 'range', 'x-workbench-token']) {
     if (req.headers[name] !== undefined) headers[name] = req.headers[name]
+  }
+  let body, expectedUploadBytes
+  if (req.method === 'POST' && headers['content-length'] === undefined) {
+    // The Desktop relay can forward a Fetch body as a chunked stream.
+    if (isJson(req)) {
+      body = await readBody(req, maxJsonBytes)
+      if (!body?.length) return reply(res, 400, { error: '请求大小无效。' })
+      headers['content-length'] = String(body.length)
+    } else {
+      const size = req.headers['x-bubai-upload-size']
+      if (!target.startsWith('/api/editing/upload?') || !/^\d+$/.test(size ?? '')
+        || Number(size) < 24 || Number(size) > maxUploadBytes) {
+        return reply(res, 411, { error: '未收到素材大小，请重新选择文件。' })
+      }
+      expectedUploadBytes = Number(size)
+      headers['content-length'] = String(expectedUploadBytes)
+    }
   }
   return new Promise((resolve, reject) => {
     const upstream = request({
@@ -83,7 +122,9 @@ function proxy(req, res, target, { port, key }) {
     res.on('close', () => {
       if (!res.writableFinished) upstream.destroy()
     })
-    if (req.method === 'POST') req.pipe(upstream)
+    if (body) upstream.end(body)
+    else if (expectedUploadBytes) pipeline(req, uploadBody(expectedUploadBytes), upstream).catch(reject)
+    else if (req.method === 'POST') req.pipe(upstream)
     else upstream.end()
   })
 }
@@ -134,7 +175,9 @@ export function apply(ctx, config) {
           const backend = await sidecar.start(workspace.path)
           if (url.pathname === setupPath) return reply(res, 200, { configured: true })
           const target = url.pathname.slice(basePath.length)
-          if (!['/', '/app.js', '/styles.css'].includes(target) && !target.startsWith('/api/')) {
+          if (!['/', '/app.js', '/styles.css'].includes(target)
+            && !target.startsWith('/api/')
+            && !/^\/editing-previews\/0[1-6]\.jpg$/.test(target)) {
             return reply(res, 404, { error: '页面不存在。' })
           }
           await proxy(req, res, target + url.search, backend)

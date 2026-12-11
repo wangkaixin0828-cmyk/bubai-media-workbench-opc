@@ -1145,6 +1145,7 @@ function sendFootage(file, id, label, mediaRevision, progress, mayRenew = true) 
     xhr.open("POST", workbenchURL("/api/editing/upload?" + new URLSearchParams({id, name:file.name, label, intent:"store", mediaRevision})));
     xhr.setRequestHeader("X-Workbench-Token", state.csrf);
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    if (dshHosted) xhr.setRequestHeader("X-Bubai-Upload-Size", String(file.size));
     xhr.responseType = "json";
     xhr.upload.onprogress = event => progress(event.loaded / file.size);
     xhr.onload = () => {
@@ -1173,7 +1174,7 @@ function openFootageUpload() {
   });
   const form = element("form", {class:"panel-body"}, heading("上传原素材"), field("选择视频和图片", files), names, status, meter,
     dialogActions(element("button", {class:"primary", type:"submit",value:"store"}, "仅上传到工作台"),
-      element("button", {class:"secondary", type:"submit",value:"edit"}, "上传并设置剪辑")));
+      element("button", {class:"secondary", type:"submit",value:"edit"}, dshHosted ? "上传并设置剪辑" : "上传到剪辑专员")));
   const transfers = new Map();
   submitForm(form, async (_,submitter) => {
     const setupEditing = submitter?.value === "edit";
@@ -1218,6 +1219,43 @@ function showStoredFootage(paths, destination = state.phoneFootageFolder) {
     phoneMode ? null : element("p",{class:"hint"},destination),
     element("ul",{class:"stored-footage-paths"},...paths.map(path=>element("li",{},path.slice(prefix.length)))),
     element("div",{class:"dialog-actions"},button("完成",closeDialog,"primary"))));
+}
+function chooseEditingTemplate(selectedKey, onChoose, onBack) {
+  const choices = state.editTemplates.filter(item => item.key !== "auto");
+  const groups = [
+    ["speech", "纯口播加文字动效"],
+    ["inserts", "可加截图等 B-roll"],
+    ["course", "横屏录课"],
+    ["custom", "我的其他模板"],
+  ];
+  const gallery = element("details", {class:"edit-style-gallery"},
+    element("summary", {}, choices.length === 6 ? "查看六款效果图" : "查看模板效果图"),
+    element("div", {class:"edit-style-gallery-grid"}, ...choices.filter(item => item.preview || item.image).map(item =>
+      element("figure", {}, element("img", {
+        src:item.image ? mediaURL({path:item.image}) : workbenchURL(item.preview), alt:item.label, loading:"lazy"
+      }), element("figcaption", {}, item.label)))));
+  const picker = element("form", {class:"panel-body template-chooser"}, heading("这条视频怎么剪？"), gallery,
+    ...groups.map(([group, title]) => {
+      const items = choices.filter(item => (item.group || "custom") === group);
+      return items.length ? element("fieldset", {class:"edit-style-group"},
+        element("legend", {}, title), element("div", {class:"edit-style-grid"}, ...items.map(item =>
+          element("label", {class:"edit-style-card"},
+            element("input", {type:"radio", name:"editStyle", value:item.key, required:"",
+              checked:selectedKey === item.key ? "" : undefined}),
+            element("span", {}, element("strong", {}, item.label),
+              item.summary ? element("small", {}, item.summary) : null))))) : null;
+    }),
+    element("div", {class:"dialog-actions"},
+      button("返回", onBack),
+      button("让剪辑专员选", () => onChoose("auto")),
+      element("button", {class:"primary", type:"submit"}, "就用这款")));
+  picker.addEventListener("submit", event => {
+    event.preventDefault();
+    const key = new FormData(picker).get("editStyle");
+    if (choices.some(item => item.key === key)) onChoose(key);
+  });
+  openDialog(picker);
+  dialog.scrollTop = 0;
 }
 function openFootageForm(uploaded = []) {
   const mediaRevision = state.mediaRevision;
@@ -1266,19 +1304,26 @@ function openFootageForm(uploaded = []) {
       const id = note.name.match(/^BB-\d{8}-\d+/)?.[0];
       return element("option", {value:note.path}, displayTitle(note) + (id ? " · " + id : ""));
     }));
-  const options = state.editTemplates;
-  const template = element("select", {name:"template"}, ...options.map(item => element("option", {value:item.key}, item.label)));
-  const picks=element("div",{class:"template-picks"});
-  options.filter(item=>item.guide).forEach(item=>{
-    const tile=button(item.label,()=>{template.value=item.key;template.dispatchEvent(new Event("change"));});
-    if (item.image) tile.prepend(element("img",{src:mediaURL({path:item.image}),alt:"",loading:"lazy"}));
-    const mark=()=>tile.setAttribute("aria-pressed",String(template.value===item.key));
-    template.addEventListener("change",mark);mark();picks.append(tile);
-  });
+  const template = element("input", {name:"template", type:"hidden"});
+  const chosenStyle = element("strong");
+  const style = element("div", {class:"selected-edit-style"}, "剪辑模板", chosenStyle,
+    button("更换模板", () => pickTemplate(true)));
+  function pickTemplate(returnToForm = false) {
+    chooseEditingTemplate(template.value, key => {
+      template.value = key;
+      chosenStyle.textContent = state.editTemplates.find(item => item.key === key).label;
+      openDialog(form);
+      dialog.scrollTop = 0;
+    }, () => {
+      if (returnToForm) openDialog(form);
+      else if (uploaded.length) showStoredFootage(uploaded);
+      else closeDialog();
+    });
+  }
   const status = element("p", {class:"hint", role:"status"}, uploaded.length ? `已保存 ${uploaded.length} 份素材到电脑。` : "");
   const form = element("form", {class:"panel-body editing-form"}, heading("新建剪辑任务", button("上传更多素材", openFootageUpload)), assets,
     field("对应文案（选填）", script), field("素材名称（选填）", element("input", {name:"label", maxlength:"80"})),
-    field("剪辑模板", template), picks, insertList,
+    template, style, insertList,
     field("额外要求（选填）", element("textarea", {name:"remarks", maxlength:"2000", rows:"3",
       placeholder:"例如：说到“打开知识库”时插入图 1；说到“点同步”时插入图 2。需要生成示意图也写在这里。"})),
     field("电脑素材库里的剪辑说明（选填）",instructions),
@@ -1310,7 +1355,7 @@ function openFootageForm(uploaded = []) {
       showError(error);
     } finally { controls.forEach(control => { control.disabled = false; }); }
   });
-  openDialog(form);
+  pickTemplate();
 }
 function taskView() {
   return [

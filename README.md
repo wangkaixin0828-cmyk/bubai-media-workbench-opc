@@ -8,7 +8,7 @@
 
 在 Windows x64 的 DSH Desktop 中，工作台提供选题库、文案库、拍摄与剪辑、数据复盘和协作任务。首次打开时选一个保存目录，工作台会在里面建立「不白自媒体工作台」文件夹。勾选「载入演示资料」可以先看示例文案，也可以直接记一条自己的素材。
 
-[下载 DSH 安装包](https://github.com/wangkaixin0828-cmyk/bubai-media-workbench-opc/releases/download/dsh-v0.1.0/dsh-bubai-media-workbench.tgz)后，在 DSH Desktop 的「工作台市场」菜单选择「上传安装包安装」，选中下载的 `.tgz`，按界面提示完成安装。之后从左侧的工作台切换菜单选择「不白自媒体工作台」。安装包自带 Windows x64 运行时，使用本地功能时无需模型 API 密钥。首版支持生成任务卡并复制指令手动交接。需要手机连接或使用已有的 DS Bot 岗位直连时，可以继续使用上面的 Windows 独立版。
+[下载 DSH 安装包](https://github.com/wangkaixin0828-cmyk/bubai-media-workbench-opc/releases/latest/download/dsh-bubai-media-workbench.tgz)后，在 DSH Desktop 的「工作台市场」菜单选择「上传安装包安装」，选中下载的 `.tgz`，按界面提示完成安装。之后从左侧的工作台切换菜单选择「不白自媒体工作台」。安装包自带 Windows x64 运行时，使用本地功能时无需模型 API 密钥。拍摄与剪辑新增六款模板预览，选好模板后可把剪辑要求写入任务卡，再复制指令交给对应岗位。实际执行这些模板需要剪辑端已安装 Bubai-videocut。需要手机连接或使用已有的 DS Bot 岗位直连时，可以继续使用上面的 Windows 独立版。
 
 工作台资料保存在选择的本机目录。卸载可以在「工作台市场 → 已安装」完成，卸载后资料仍保存在原文件夹。插件通过 DSH Desktop 的已认证界面访问本机工作台服务，不上传知识库和素材。配置与业务目录应当用自己有权限管理的位置。
 
@@ -88,6 +88,8 @@
 从源码制作离线包时，取得 Python 官方的 Windows x64 嵌入包 `python-3.14.5-embed-amd64.zip`，运行 `python tools/release.py --runtime "嵌入包路径" --out "发布目录"`。构建程序会比对官方 SHA-256，再分别生成源码包和自带运行时的离线包。[Python 3.14.5 官方下载](https://www.python.org/downloads/release/python-3145/)
 
 制作 DSH Desktop 版时，使用同一份官方嵌入包，运行 `python tools/prepare_dsh_runtime.py --runtime "嵌入包路径"`，再运行 `pnpm pack`。准备脚本校验原始文件，只提取内嵌工作台所需的 Windows x64 运行时文件。版权说明随包放在 `runtime-dsh/win32-x64/LICENSE.txt`。Windows 学员离线版和 DSH 版分别打包。
+
+发布 DSH 更新时，提高根目录 `package.json` 中的版本号。完成安装、打开与旧版数据保留验证后，将新包命名为 `dsh-bubai-media-workbench.tgz`，上传至新 GitHub Release，并将该 Release 标记为最新正式版本。工作台市场沿用同一个下载入口，用户可在市场检查更新。Windows 学员离线包仍通过前面的固定版本链接下载。
 
 本项目源码采用 MIT 许可证。Python 和二维码组件沿用各自许可证，分别见离线包的 `runtime/LICENSE.txt` 与 `mobile/vendor/LICENSE-qrcodegen.txt`。公开仓库只应存放程序和示例，学员的业务资料、配置、岗位凭证和手机配对码保存在个人电脑上。
 

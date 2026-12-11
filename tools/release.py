@@ -10,7 +10,9 @@ RUNTIME_SHA = "ba6bd811c4eedb19195cf275770ef127e893d63701e24152606e2cb76f6d876a"
 FOLDERS = ("core", "mobile", "adapters", "docs", "skills", "integration", "tools")
 ROOT_FILES = ("README.md", "LICENSE", ".gitignore", "start.py", "Start.cmd")
 TEXT_TYPES = {".py", ".md", ".js", ".css", ".json", ".html", ".yml", ".txt", ".mjs", ".yaml"}
-PUBLIC_IMAGES = {Path("docs/images/wechat-bubaixueai.jpg")}
+PUBLIC_IMAGES = {Path("docs/images/wechat-bubaixueai.jpg")} | {
+    Path(f"core/static/editing-previews/{number:02d}.jpg") for number in range(1, 7)
+}
 
 
 def project_files():

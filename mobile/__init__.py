@@ -211,7 +211,8 @@ class PhoneHandler(BaseHTTPRequestHandler):
                 return self.pair_asset("/connect")
             return self.error(401, "请重新扫码配对。")
         allowed = READS if self.command == "GET" else WRITES
-        if target.path not in allowed:
+        preview = self.command == "GET" and re.fullmatch(r"/editing-previews/0[1-6]\.jpg", target.path)
+        if target.path not in allowed and not preview:
             return self.error(403, "请在电脑端使用此功能。")
         return self.proxy(target.path)
 
