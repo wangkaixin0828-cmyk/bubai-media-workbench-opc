@@ -89,7 +89,7 @@
 
 制作 DSH Desktop 版时，使用同一份官方嵌入包，运行 `python tools/prepare_dsh_runtime.py --runtime "嵌入包路径"`，再运行 `pnpm pack`。准备脚本校验原始文件，只提取内嵌工作台所需的 Windows x64 运行时文件。版权说明随包放在 `runtime-dsh/win32-x64/LICENSE.txt`。Windows 学员离线版和 DSH 版分别打包。
 
-发布 DSH 更新时，提高根目录 `package.json` 中的版本号。完成安装、打开与旧版数据保留验证后，将新包命名为 `dsh-bubai-media-workbench.tgz`，上传至新 GitHub Release，并将该 Release 标记为最新正式版本。工作台市场沿用同一个下载入口，用户可在市场检查更新。Windows 学员离线包仍通过前面的固定版本链接下载。
+发布 DSH 更新时，提高根目录 `package.json` 中的版本号。完成安装、打开与旧版数据保留验证后，将新包命名为 `dsh-bubai-media-workbench.tgz`，上传至新 GitHub Release，并将该 Release 标记为最新正式版本。工作台市场沿用同一个下载入口，用户可在市场检查更新。单独发布 Windows 学员离线包时保留原来的 Latest 设置，学员通过各自的固定版本链接下载。
 
 本项目源码采用 MIT 许可证。Python 和二维码组件沿用各自许可证，分别见离线包的 `runtime/LICENSE.txt` 与 `mobile/vendor/LICENSE-qrcodegen.txt`。公开仓库只应存放程序和示例，学员的业务资料、配置、岗位凭证和手机配对码保存在个人电脑上。
 

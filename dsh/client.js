@@ -35,12 +35,14 @@ window.__ModuleLoader__.load({
         const [view, setView] = React.useState('loading')
         const [error, setError] = React.useState('')
         const [seedDemo, setSeedDemo] = React.useState(false)
+        const setupToken = React.useRef('')
 
         const refresh = React.useCallback(async () => {
           setView('loading')
           setError('')
           try {
             const result = await setup()
+            setupToken.current = result.setupToken || ''
             setView(result.configured ? 'ready' : 'empty')
           } catch (error) {
             setError(error.message)
@@ -61,7 +63,7 @@ window.__ModuleLoader__.load({
             setView('initializing')
             await setup({
               method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'X-Bubai-Setup': '1' },
+              headers: { 'Content-Type': 'application/json', 'X-Bubai-Setup': setupToken.current },
               body: JSON.stringify({ folder, seedDemo }),
             })
             setView('ready')

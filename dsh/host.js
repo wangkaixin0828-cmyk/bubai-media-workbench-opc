@@ -1,4 +1,5 @@
 import Schema from '@deepseek-ai/schemastery'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { request } from 'node:http'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -34,7 +35,11 @@ function trusted(ctx, req, peer) {
   if (site && site !== 'same-origin' && site !== 'none') return false
   if (req.method === 'POST') {
     const origin = `${ctx.webServer.protocol}//${req.headers.host}`
-    if (req.headers.origin !== origin || site === 'none') return false
+    const supplied = req.headers.origin
+    if (site === 'none' || (supplied !== undefined && supplied !== origin)) return false
+    // Desktop's custom scheme can omit Origin. The route still requires an
+    // authenticated request and a server-issued CSRF token for every write.
+    if (supplied === undefined && !req.headers['x-bubai-setup'] && !req.headers['x-workbench-token']) return false
   }
   if (peer) return true
   const connection = ctx.connection
@@ -57,8 +62,10 @@ async function readBody(req, limit) {
   return Buffer.concat(chunks)
 }
 
-async function setupInput(req) {
-  if (req.headers['x-bubai-setup'] !== '1' || !isJson(req)) return null
+async function setupInput(req, token) {
+  const supplied = req.headers['x-bubai-setup']
+  if (!/^[0-9a-f]{64}$/.test(supplied ?? '') || !isJson(req)) return null
+  if (!timingSafeEqual(Buffer.from(supplied, 'hex'), token)) return null
   const body = await readBody(req, 16_384)
   if (!body?.length) return null
   try {
@@ -131,6 +138,7 @@ async function proxy(req, res, target, { port, key }) {
 
 export function apply(ctx, config) {
   const sidecar = createSidecar()
+  const setupToken = randomBytes(32)
   let choosing = false
   ctx.effect(() => {
     const unregister = ctx.webServer.register({
@@ -153,7 +161,7 @@ export function apply(ctx, config) {
             if (choosing) return reply(res, 409, { error: '正在设置资料位置。' })
             choosing = true
             try {
-              const body = await setupInput(req)
+              const body = await setupInput(req, setupToken)
               if (!body) return reply(res, 400, { error: '未收到有效的资料文件夹。' })
               if (await restoreWorkspace(config.root)) {
                 return reply(res, 409, { error: '已设置资料文件夹，请刷新工作台。' })
@@ -169,7 +177,7 @@ export function apply(ctx, config) {
           const workspace = await restoreWorkspace(config.root)
           if (!workspace) {
             return url.pathname === setupPath
-              ? reply(res, 200, { configured: false })
+              ? reply(res, 200, { configured: false, setupToken: setupToken.toString('hex') })
               : reply(res, 409, { error: '请先在工作台里选择资料文件夹。' })
           }
           const backend = await sidecar.start(workspace.path)
